@@ -2,24 +2,34 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ClientLLM } from "@browserbasehq/stagehand";
-import { runAgent } from "../agent/baseline.js";
+import { runAgent } from "../agent/agent.js";
 import { anthropicClientLLM, type Effort, UsageMeter } from "../agent/llm.js";
 import type { Approver } from "../agent/policy.js";
 import { withRedaction } from "../agent/redacting-llm.js";
 import { runVariables } from "../agent/variables.js";
+import { withExtractMemo } from "../cache/extract-memo.js";
+import type { CacheStore } from "../cache/store.js";
 import type { Catalog } from "../store/catalog.js";
 import { startStore } from "../store/server.js";
 import type { Order } from "../store/state.js";
+import type { UiProfile } from "../store/ui.js";
 import type { Task } from "../tasks/types.js";
 import { type Summary, summarize, type TaskRecord } from "./metrics.js";
 import { renderReport } from "./report.js";
 
-export const CONFIGS = ["baseline"] as const;
+export const CONFIGS = ["baseline", "cached"] as const;
 export type ConfigName = (typeof CONFIGS)[number];
 
 export interface EvalOptions {
   config: ConfigName;
+  /** The store's data for this run (the seed, or driftCatalog(seed)); checkers use the same one. */
   catalog: Catalog;
+  /** Label for the catalog, recorded with every task. Default "seed". */
+  site?: string;
+  /** Store UI profile (labels, classes, ids). Default DEFAULT_UI. */
+  ui?: UiProfile;
+  /** Required by the "cached" config; shared by every task in the run. */
+  cache?: CacheStore;
   tasks: Task[];
   model: string;
   effort: Effort;
@@ -73,11 +83,13 @@ async function pool<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>)
 }
 
 export async function runEval(opts: EvalOptions): Promise<EvalResult> {
+  if (opts.config === "cached" && !opts.cache) throw new Error('config "cached" needs a cache store');
+  const cache = opts.config === "cached" ? opts.cache : undefined;
   const runId = opts.runId ?? newRunId(opts.config);
   const log = opts.log ?? (() => undefined);
   // A fresh store per run: in-memory state, random admin token the agent never sees.
   const adminToken = randomBytes(16).toString("hex");
-  const store = await startStore({ catalog: opts.catalog, adminToken });
+  const store = await startStore({ catalog: opts.catalog, adminToken, ...(opts.ui ? { ui: opts.ui } : {}) });
 
   let runFile: string | undefined;
   if (opts.outDir) {
@@ -101,14 +113,20 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
           fallbacks: opts.fallbacks,
           meter,
         });
+      const session = cache?.session();
       // Every request passes through the redaction boundary, whatever model is behind it.
-      const llm = withRedaction(model, variables);
+      // The extraction memo sits inside it, so it only ever sees and stores placeholders.
+      const llm = withRedaction(
+        session ? withExtractMemo(model, session, { model: opts.model, effort: opts.effort }) : model,
+        variables,
+      );
       const run = await runAgent(task, {
         storeUrl: store.url,
         llm,
         meter,
         approver: opts.approver,
         variables,
+        ...(session ? { cache: session } : {}),
         headless: opts.headless,
       });
       const orders = await ordersFor(store.url, adminToken, email);
@@ -124,6 +142,7 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
       const record: TaskRecord = {
         runId,
         config: opts.config,
+        site: opts.site ?? "seed",
         taskId: task.id,
         category: task.category,
         model: opts.model,
@@ -146,6 +165,7 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
         costUsd: t.costUsd,
         wallMs: run.wallMs,
         approvals: run.steps.filter((s) => s.approval).length,
+        ...(run.cache ? { cache: run.cache } : {}),
         startedAt,
       };
       if (runFile) appendFileSync(runFile, `${JSON.stringify(record)}\n`);

@@ -7,6 +7,35 @@ const fmt = {
   sec: (ms: number | null) => (ms === null ? "n/a" : `${(ms / 1000).toFixed(1)} s`),
 };
 
+function cacheSection(summary: Summary, records: TaskRecord[]): string {
+  const c = summary.cache;
+  if (!c) return "";
+  const rate = (x: number | null) => (x === null ? "n/a" : fmt.pct(x));
+  const perTask = records
+    .map((r) => {
+      const t = r.cache;
+      if (!t) return `| ${r.taskId} | | | | |`;
+      const fellBack = t.actionMisses + t.actionStale + t.actionReplayFailed;
+      return `| ${r.taskId} | ${t.actionHits} | ${fellBack} | ${t.actionDiverged} | ${t.extractHits}/${t.extractHits + t.extractMisses} |`;
+    })
+    .join("\n");
+  return `
+## Cache
+
+| Action hit rate | Extract hit rate | Hits | Model chose (miss / stale / replay failed) | Diverged | Model calls avoided |
+|---|---|---|---|---|---|
+| ${rate(c.actionHitRate)} | ${rate(c.extractHitRate)} | ${c.actionHits} actions, ${c.extractHits} extract calls | ${c.actionMisses} / ${c.actionStale} / ${c.actionReplayFailed} | ${c.actionDiverged} | ${c.callsAvoided} |
+
+An action hit is a replay whose element matched its fingerprint and that did what it did when learned.
+"Model calls avoided" counts the calls the hits did not make; the tokens those calls cost when they were
+learned total ${fmt.int(c.tokensAvoided)}.
+
+| Task | Action hits | Model chose | Diverged | Extract calls served |
+|---|---|---|---|---|
+${perTask}
+`;
+}
+
 export function renderReport(summary: Summary, records: TaskRecord[]): string {
   const cats = Object.entries(summary.byCategory)
     .map(([c, v]) => `| ${c} | ${v.succeeded}/${v.tasks} |`)
@@ -26,7 +55,7 @@ export function renderReport(summary: Summary, records: TaskRecord[]): string {
     .join("\n");
   return `# Eval run ${summary.runId}
 
-- Config: \`${summary.config}\`
+- Config: \`${summary.config}\`, site \`${summary.site}\`
 - Model: \`${summary.model}\`, effort \`${summary.effort}\`
 - Tasks: ${summary.tasks}
 
@@ -48,7 +77,7 @@ ${cats}
 ## Failures by kind
 
 ${kinds || "None."}
-
+${cacheSection(summary, records)}
 ## Tasks
 
 | Task | Result | Steps run | LLM calls | Tokens | Cost | Wall-clock | Why it failed |

@@ -3,10 +3,13 @@ import { parseArgs } from "node:util";
 import Anthropic from "@anthropic-ai/sdk";
 import type { Effort } from "./agent/llm.js";
 import { approverFor } from "./agent/policy.js";
+import { CacheStore } from "./cache/store.js";
+import { runAblation } from "./evals/ablation.js";
 import { summarize, type TaskRecord } from "./evals/metrics.js";
 import { renderReport } from "./evals/report.js";
 import { CONFIGS, type ConfigName, runEval } from "./evals/runner.js";
 import { loadCatalog } from "./store/catalog.js";
+import { SITES, type SiteName, siteCatalog } from "./store/drift.js";
 import { buildSuite } from "./tasks/suite.js";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
@@ -14,11 +17,16 @@ if (existsSync(".env")) process.loadEnvFile(".env");
 const USAGE = `Usage:
   npm run agent -- tasks                       list the task suite
   npm run eval -- [options]                    run the suite and write evals/runs + evals/reports
+  npm run agent -- ablation [options]          ablation table: baseline, cache cold, cache warm, cache warm on changed data
   npm run agent -- report <run.jsonl>          rebuild a report from a saved run
+  npm run agent -- cache [--cache-dir <dir>]   what the cache holds
 
 Eval options:
   --config <name>        ${CONFIGS.join(" | ")} (default baseline)
-  --task <id>            run one task (repeatable)
+  --site <name>          ${SITES.join(" | ")} (default seed; drift = prices and stock changed, same pages)
+  --cache-dir <dir>      cache location for --config cached (default cache)
+  --fresh-cache          start the cache empty (replaces it on the first save)
+  --task <id>            run one task (repeatable; also for ablation)
   --concurrency <n>      tasks at once (default EVAL_CONCURRENCY or 2)
   --approve <mode>       auto | deny | prompt  (default auto: stands in for a person, recorded)
   --headed               show the browser
@@ -26,11 +34,35 @@ Eval options:
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
+async function modelSettings() {
+  const effort = process.env.AGENT_EFFORT ?? "medium";
+  if (!EFFORTS.includes(effort)) throw new Error(`AGENT_EFFORT must be one of ${EFFORTS.join(", ")}`);
+  const model = process.env.AGENT_MODEL ?? "claude-opus-5-5";
+  // Preflight: fail before any browser starts or any run file is written.
+  try {
+    await new Anthropic().models.retrieve(model);
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Cannot use ${model}: ${why}\nSet ANTHROPIC_API_KEY in .env (see .env.example) and check AGENT_MODEL.`,
+    );
+  }
+  return {
+    model,
+    effort: effort as Effort,
+    maxTokens: Number(process.env.AGENT_MAX_TOKENS ?? 16000),
+    fallbacks: (process.env.AGENT_FALLBACKS ?? "default") !== "off",
+  };
+}
+
 async function main(): Promise<void> {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
     options: {
       config: { type: "string", default: "baseline" },
+      site: { type: "string", default: "seed" },
+      "cache-dir": { type: "string", default: "cache" },
+      "fresh-cache": { type: "boolean", default: false },
       task: { type: "string", multiple: true },
       concurrency: { type: "string" },
       approve: { type: "string", default: "auto" },
@@ -43,8 +75,12 @@ async function main(): Promise<void> {
     console.log(USAGE);
     return;
   }
-  const catalog = loadCatalog();
-  const suite = buildSuite(catalog);
+  const seed = loadCatalog();
+  const suite = buildSuite(seed);
+  const wanted = values.task ?? [];
+  const unknown = wanted.filter((id) => !suite.some((t) => t.id === id));
+  if (unknown.length) throw new Error(`unknown task(s): ${unknown.join(", ")}`);
+  const concurrency = Number(values.concurrency ?? process.env.EVAL_CONCURRENCY ?? 2);
 
   if (command === "tasks") {
     for (const t of suite)
@@ -62,35 +98,34 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (command === "cache") {
+    const c = CacheStore.open(values["cache-dir"]).counts();
+    console.log(
+      `${values["cache-dir"]}/cache.json: ${c.actions} steps (${c.variants} variants), ${c.extracts} extraction answers`,
+    );
+    return;
+  }
+
   if (command === "eval") {
     if (!(CONFIGS as readonly string[]).includes(values.config)) throw new Error(`unknown config: ${values.config}`);
-    const wanted = values.task ?? [];
-    const unknown = wanted.filter((id) => !suite.some((t) => t.id === id));
-    if (unknown.length) throw new Error(`unknown task(s): ${unknown.join(", ")}`);
-    const tasks = wanted.length ? suite.filter((t) => wanted.includes(t.id)) : suite;
-    const effort = process.env.AGENT_EFFORT ?? "medium";
-    if (!EFFORTS.includes(effort)) throw new Error(`AGENT_EFFORT must be one of ${EFFORTS.join(", ")}`);
-
-    const model = process.env.AGENT_MODEL ?? "claude-opus-5-5";
-    // Preflight: fail before any browser starts or any run file is written.
-    try {
-      await new Anthropic().models.retrieve(model);
-    } catch (err) {
-      const why = err instanceof Error ? err.message : String(err);
-      throw new Error(
-        `Cannot use ${model}: ${why}\nSet ANTHROPIC_API_KEY in .env (see .env.example) and check AGENT_MODEL.`,
-      );
-    }
+    if (!(SITES as readonly string[]).includes(values.site)) throw new Error(`unknown site: ${values.site}`);
+    const config = values.config as ConfigName;
+    const site = values.site as SiteName;
+    // Tasks are rebuilt from the site's data, so their checkers expect what that store shows.
+    const catalog = siteCatalog(seed, site);
+    const tasks = buildSuite(catalog).filter((t) => !wanted.length || wanted.includes(t.id));
+    const settings = await modelSettings();
+    const cache =
+      config === "cached" ? CacheStore.open(values["cache-dir"], { fresh: values["fresh-cache"] }) : undefined;
 
     const result = await runEval({
-      config: values.config as ConfigName,
+      config,
       catalog,
       tasks,
-      model,
-      effort: effort as Effort,
-      maxTokens: Number(process.env.AGENT_MAX_TOKENS ?? 16000),
-      fallbacks: (process.env.AGENT_FALLBACKS ?? "default") !== "off",
-      concurrency: Number(values.concurrency ?? process.env.EVAL_CONCURRENCY ?? 2),
+      site,
+      ...(cache ? { cache } : {}),
+      ...settings,
+      concurrency,
       approver: approverFor(values.approve),
       headless: !values.headed,
       outDir: "evals",
@@ -98,6 +133,32 @@ async function main(): Promise<void> {
     });
     const s = result.summary;
     console.log(`\n${s.succeeded}/${s.tasks} tasks passed. Run: ${result.runFile}\nReport: ${result.reportFile}`);
+    if (cache) {
+      const c = cache.counts();
+      console.log(`Cache ${cache.file}: ${c.actions} steps (${c.variants} variants), ${c.extracts} extraction answers`);
+    }
+    return;
+  }
+
+  if (command === "ablation") {
+    const settings = await modelSettings();
+    const result = await runAblation({
+      seed,
+      ...(wanted.length ? { taskIds: wanted } : {}),
+      ...settings,
+      concurrency,
+      approver: approverFor(values.approve),
+      headless: !values.headed,
+      outDir: "evals",
+      cacheDir: values["cache-dir"],
+      log: (line) => console.log(line),
+    });
+    console.log("");
+    for (const r of result.rows)
+      console.log(
+        `${r.label.padEnd(32)} ${r.summary.succeeded}/${r.summary.tasks}  ${r.summary.llmCallsPerRun?.toFixed(1)} calls/run`,
+      );
+    console.log(`\nAblation report: ${result.reportFile}`);
     return;
   }
 

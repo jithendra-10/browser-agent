@@ -66,7 +66,8 @@ const RULES: Rule[] = [
     method: "fill",
     args: (m) => [m[1] as string],
   },
-  { when: /^Add the product to the cart$/, role: "button", name: /^Add to cart$/, method: "click" },
+  // "Add to bag" is the renamed button in the cache fallback test; a model would take either.
+  { when: /^Add the product to the cart$/, role: "button", name: /^Add to (cart|bag)$/, method: "click" },
   { when: /^Open the cart$/, role: "link", name: /^Cart \(\d+\)$/, method: "click" },
   {
     when: /^Type (\S+) into the promo code field$/,

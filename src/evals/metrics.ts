@@ -1,11 +1,14 @@
-import type { FailureKind, StepTrace } from "../agent/baseline.js";
+import type { FailureKind, StepTrace } from "../agent/agent.js";
 import type { LlmCall } from "../agent/llm.js";
+import { type CacheStats, emptyStats } from "../cache/store.js";
 import type { TaskCategory } from "../tasks/types.js";
 
 /** One line of evals/runs/<run>.jsonl. */
 export interface TaskRecord {
   runId: string;
   config: string;
+  /** "seed", or the store variant the run used ("drift"). Runs from before M2 have none: read as "seed". */
+  site?: string;
   taskId: string;
   category: TaskCategory;
   model: string;
@@ -22,6 +25,8 @@ export interface TaskRecord {
   costUsd: number | null;
   wallMs: number;
   approvals: number;
+  /** Cached config only: how the cache served this task. */
+  cache?: CacheStats;
   startedAt: string;
 }
 
@@ -40,6 +45,7 @@ function mean(values: number[]): number | null {
 export interface Summary {
   runId: string;
   config: string;
+  site: string;
   model: string;
   effort: string;
   tasks: number;
@@ -52,6 +58,22 @@ export interface Summary {
   p95LatencyMs: number | null;
   byCategory: Record<string, { tasks: number; succeeded: number }>;
   failureKinds: Record<string, number>;
+  /** Summed over tasks, with hit rates. Absent for the baseline config. */
+  cache?: CacheStats & { actionHitRate: number | null; extractHitRate: number | null };
+}
+
+function sumCache(records: TaskRecord[]): Summary["cache"] {
+  const withCache = records.filter((r) => r.cache);
+  if (withCache.length === 0) return undefined;
+  const t = emptyStats();
+  for (const r of withCache) for (const k of Object.keys(t) as (keyof CacheStats)[]) t[k] += r.cache?.[k] ?? 0;
+  const actions = t.actionHits + t.actionMisses + t.actionStale + t.actionReplayFailed + t.actionDiverged;
+  const extracts = t.extractHits + t.extractMisses;
+  return {
+    ...t,
+    actionHitRate: actions ? t.actionHits / actions : null,
+    extractHitRate: extracts ? t.extractHits / extracts : null,
+  };
 }
 
 export function summarize(records: TaskRecord[]): Summary {
@@ -70,9 +92,11 @@ export function summarize(records: TaskRecord[]): Summary {
   }
   const costs = records.map((r) => r.costUsd);
   const succeeded = records.filter((r) => r.success).length;
+  const cache = sumCache(records);
   return {
     runId: first?.runId ?? "",
     config: first?.config ?? "",
+    site: first?.site ?? "seed",
     model: first?.model ?? "",
     effort: first?.effort ?? "",
     tasks: records.length,
@@ -91,5 +115,6 @@ export function summarize(records: TaskRecord[]): Summary {
     ),
     byCategory,
     failureKinds,
+    ...(cache ? { cache } : {}),
   };
 }

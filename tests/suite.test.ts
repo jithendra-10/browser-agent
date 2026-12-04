@@ -100,5 +100,13 @@ describe("task suite", () => {
     expect(t?.check(extracted, { ...ctx, orders: [{ ...order, shippingId: "standard" }] }).problems).toContain(
       'shipping method: got "standard", want "express"',
     );
+    // Given the values the agent typed, the checker also catches them typed into the wrong fields.
+    const values = { fullName: "Ada Lovelace", street: "12 Analytical Way", city: "London", postalCode: "N1 9GU" };
+    expect(t?.check(extracted, { ...ctx, values, orders: [order] }).problems).toEqual([]);
+    const swapped = { ...order, address: "London", city: "12 Analytical Way" };
+    expect(t?.check(extracted, { ...ctx, values, orders: [swapped] }).problems).toEqual([
+      'street address: got "London", want "12 Analytical Way"',
+      'city: got "12 Analytical Way", want "London"',
+    ]);
   });
 });

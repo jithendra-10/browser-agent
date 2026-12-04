@@ -36,6 +36,36 @@ ${perTask}
 `;
 }
 
+function healSection(summary: Summary, records: TaskRecord[]): string {
+  const h = summary.heal;
+  if (!h) return "";
+  const events = records
+    .flatMap((r) =>
+      r.steps.flatMap((s) =>
+        (s.heal ?? []).map(
+          (e) =>
+            `| ${r.taskId} | ${s.index} | ${e.kind} | ${e.ok ? "yes" : "no"} | ${e.detail.replaceAll("|", "\\|").slice(0, 160)} |`,
+        ),
+      ),
+    )
+    .join("\n");
+  return `
+## Self-heal
+
+| Overlays dismissed | Clicks retried | Bridges | Repairs that failed |
+|---|---|---|---|
+| ${h.overlaysDismissed} | ${h.clicksRetried} | ${h.bridges} | ${h.failed} |
+${
+  events
+    ? `
+| Task | Step | Repair | Worked | What it did |
+|---|---|---|---|---|
+${events}
+`
+    : ""
+}`;
+}
+
 export function renderReport(summary: Summary, records: TaskRecord[]): string {
   const cats = Object.entries(summary.byCategory)
     .map(([c, v]) => `| ${c} | ${v.succeeded}/${v.tasks} |`)
@@ -55,7 +85,7 @@ export function renderReport(summary: Summary, records: TaskRecord[]): string {
     .join("\n");
   return `# Eval run ${summary.runId}
 
-- Config: \`${summary.config}\`, site \`${summary.site}\`
+- Config: \`${summary.config}\`, site \`${summary.site}\`, UI \`${summary.ui}\`
 - Model: \`${summary.model}\`, effort \`${summary.effort}\`
 - Tasks: ${summary.tasks}
 
@@ -77,7 +107,7 @@ ${cats}
 ## Failures by kind
 
 ${kinds || "None."}
-${cacheSection(summary, records)}
+${cacheSection(summary, records)}${healSection(summary, records)}
 ## Tasks
 
 | Task | Result | Steps run | LLM calls | Tokens | Cost | Wall-clock | Why it failed |

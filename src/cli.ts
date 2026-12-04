@@ -6,8 +6,10 @@ import { approverFor } from "./agent/policy.js";
 import { CacheStore } from "./cache/store.js";
 import { runAblation } from "./evals/ablation.js";
 import { summarize, type TaskRecord } from "./evals/metrics.js";
+import { runMutations } from "./evals/mutations.js";
 import { renderReport } from "./evals/report.js";
-import { CONFIGS, type ConfigName, runEval } from "./evals/runner.js";
+import { CONFIGS, type ConfigName, configTraits, runEval } from "./evals/runner.js";
+import { MUTATIONS, mutatedUi, mutation } from "./mutations/index.js";
 import { loadCatalog } from "./store/catalog.js";
 import { SITES, type SiteName, siteCatalog } from "./store/drift.js";
 import { buildSuite } from "./tasks/suite.js";
@@ -18,13 +20,16 @@ const USAGE = `Usage:
   npm run agent -- tasks                       list the task suite
   npm run eval -- [options]                    run the suite and write evals/runs + evals/reports
   npm run agent -- ablation [options]          ablation table: baseline, cache cold, cache warm, cache warm on changed data
+  npm run agent -- mutations [options]         mutations table: every config on every site change (src/mutations/)
   npm run agent -- report <run.jsonl>          rebuild a report from a saved run
   npm run agent -- cache [--cache-dir <dir>]   what the cache holds
 
 Eval options:
   --config <name>        ${CONFIGS.join(" | ")} (default baseline)
   --site <name>          ${SITES.join(" | ")} (default seed; drift = prices and stock changed, same pages)
-  --cache-dir <dir>      cache location for --config cached (default cache)
+  --mutation <id>        change the store first (repeatable; also picks the mutations table's rows):
+                         ${MUTATIONS.map((m) => m.id).join(", ")}
+  --cache-dir <dir>      cache location for the cached configs (default cache)
   --fresh-cache          start the cache empty (replaces it on the first save)
   --task <id>            run one task (repeatable; also for ablation)
   --concurrency <n>      tasks at once (default EVAL_CONCURRENCY or 2)
@@ -64,6 +69,7 @@ async function main(): Promise<void> {
       "cache-dir": { type: "string", default: "cache" },
       "fresh-cache": { type: "boolean", default: false },
       task: { type: "string", multiple: true },
+      mutation: { type: "string", multiple: true },
       concurrency: { type: "string" },
       approve: { type: "string", default: "auto" },
       headed: { type: "boolean", default: false },
@@ -80,6 +86,8 @@ async function main(): Promise<void> {
   const wanted = values.task ?? [];
   const unknown = wanted.filter((id) => !suite.some((t) => t.id === id));
   if (unknown.length) throw new Error(`unknown task(s): ${unknown.join(", ")}`);
+  const mutations = values.mutation ?? [];
+  for (const id of mutations) mutation(id); // throws on an unknown id, before anything starts
   const concurrency = Number(values.concurrency ?? process.env.EVAL_CONCURRENCY ?? 2);
 
   if (command === "tasks") {
@@ -115,14 +123,16 @@ async function main(): Promise<void> {
     const catalog = siteCatalog(seed, site);
     const tasks = buildSuite(catalog).filter((t) => !wanted.length || wanted.includes(t.id));
     const settings = await modelSettings();
-    const cache =
-      config === "cached" ? CacheStore.open(values["cache-dir"], { fresh: values["fresh-cache"] }) : undefined;
+    const cache = configTraits(config).cache
+      ? CacheStore.open(values["cache-dir"], { fresh: values["fresh-cache"] })
+      : undefined;
 
     const result = await runEval({
       config,
       catalog,
       tasks,
       site,
+      ...(mutations.length ? { ui: mutatedUi(mutations) } : {}),
       ...(cache ? { cache } : {}),
       ...settings,
       concurrency,
@@ -159,6 +169,27 @@ async function main(): Promise<void> {
         `${r.label.padEnd(32)} ${r.summary.succeeded}/${r.summary.tasks}  ${r.summary.llmCallsPerRun?.toFixed(1)} calls/run`,
       );
     console.log(`\nAblation report: ${result.reportFile}`);
+    return;
+  }
+
+  if (command === "mutations") {
+    const settings = await modelSettings();
+    const result = await runMutations({
+      seed,
+      ...(wanted.length ? { taskIds: wanted } : {}),
+      ...(mutations.length ? { mutationIds: mutations } : {}),
+      ...settings,
+      concurrency,
+      approver: approverFor(values.approve),
+      headless: !values.headed,
+      outDir: "evals",
+      log: (line) => console.log(line),
+    });
+    console.log(`\nWarm cache: ${result.warm.succeeded}/${result.warm.tasks} on the unchanged store`);
+    const cell = (c: (typeof result.rows)[number]["cells"][number]) =>
+      `${c.column} ${c.summary.succeeded}/${c.summary.tasks}${c.wrong ? ` (${c.wrong} wrong)` : ""}`;
+    for (const row of result.rows) console.log(`${row.mutation.id.padEnd(20)} ${row.cells.map(cell).join("  ")}`);
+    console.log(`\nMutations report: ${result.reportFile}`);
     return;
   }
 

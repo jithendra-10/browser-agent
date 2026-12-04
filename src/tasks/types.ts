@@ -23,6 +23,11 @@ export interface CheckContext {
   /** Orders the store recorded for this run's email (empty for read-only tasks). */
   orders: Order[];
   email: string;
+  /**
+   * The non-secret values the agent was given to type (fullName, street, city, postalCode), so a
+   * checker can tell an order with the right items but the city in the street field from a good one.
+   */
+  values?: Record<string, string>;
 }
 
 export interface CheckResult {

@@ -6,7 +6,7 @@ import { runAgent } from "../agent/agent.js";
 import { anthropicClientLLM, type Effort, UsageMeter } from "../agent/llm.js";
 import type { Approver } from "../agent/policy.js";
 import { withRedaction } from "../agent/redacting-llm.js";
-import { runVariables } from "../agent/variables.js";
+import { runVariables, SECRET_VARIABLES } from "../agent/variables.js";
 import { withExtractMemo } from "../cache/extract-memo.js";
 import type { CacheStore } from "../cache/store.js";
 import type { Catalog } from "../store/catalog.js";
@@ -17,8 +17,17 @@ import type { Task } from "../tasks/types.js";
 import { type Summary, summarize, type TaskRecord } from "./metrics.js";
 import { renderReport } from "./report.js";
 
-export const CONFIGS = ["baseline", "cached"] as const;
+export const CONFIGS = ["baseline", "cached", "replay-unverified", "self-heal"] as const;
 export type ConfigName = (typeof CONFIGS)[number];
+
+/**
+ * baseline: the model chooses every action. cached: replays checked before and after (M2).
+ * replay-unverified: replays with neither check, to measure what the checks are worth.
+ * self-heal: cached, plus the repairs in src/agent/heal.ts.
+ */
+export function configTraits(config: ConfigName): { cache: boolean; verifyReplays: boolean; heal: boolean } {
+  return { cache: config !== "baseline", verifyReplays: config !== "replay-unverified", heal: config === "self-heal" };
+}
 
 export interface EvalOptions {
   config: ConfigName;
@@ -28,7 +37,7 @@ export interface EvalOptions {
   site?: string;
   /** Store UI profile (labels, classes, ids). Default DEFAULT_UI. */
   ui?: UiProfile;
-  /** Required by the "cached" config; shared by every task in the run. */
+  /** Required by every config but the baseline; shared by every task in the run. */
   cache?: CacheStore;
   tasks: Task[];
   model: string;
@@ -83,8 +92,9 @@ async function pool<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>)
 }
 
 export async function runEval(opts: EvalOptions): Promise<EvalResult> {
-  if (opts.config === "cached" && !opts.cache) throw new Error('config "cached" needs a cache store');
-  const cache = opts.config === "cached" ? opts.cache : undefined;
+  const traits = configTraits(opts.config);
+  if (traits.cache && !opts.cache) throw new Error(`config "${opts.config}" needs a cache store`);
+  const cache = traits.cache ? opts.cache : undefined;
   const runId = opts.runId ?? newRunId(opts.config);
   const log = opts.log ?? (() => undefined);
   // A fresh store per run: in-memory state, random admin token the agent never sees.
@@ -127,13 +137,20 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
         approver: opts.approver,
         variables,
         ...(session ? { cache: session } : {}),
+        heal: traits.heal,
+        verifyReplays: traits.verifyReplays,
         headless: opts.headless,
       });
       const orders = await ordersFor(store.url, adminToken, email);
       let problems: string[] = [];
       if (run.status === "completed") {
         try {
-          problems = task.check(run.extracted, { catalog: opts.catalog, orders, email }).problems;
+          const values = Object.fromEntries(
+            Object.entries(variables)
+              .filter(([name]) => !(SECRET_VARIABLES as readonly string[]).includes(name))
+              .map(([name, v]) => [name, v.value]),
+          );
+          problems = task.check(run.extracted, { catalog: opts.catalog, orders, email, values }).problems;
         } catch (err) {
           problems = [`checker error: ${err instanceof Error ? err.message : String(err)}`];
         }
@@ -143,6 +160,7 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
         runId,
         config: opts.config,
         site: opts.site ?? "seed",
+        ...(opts.ui ? { ui: opts.ui.name } : {}),
         taskId: task.id,
         category: task.category,
         model: opts.model,
@@ -166,6 +184,7 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
         wallMs: run.wallMs,
         approvals: run.steps.filter((s) => s.approval).length,
         ...(run.cache ? { cache: run.cache } : {}),
+        ...(run.heal ? { heal: run.heal } : {}),
         startedAt,
       };
       if (runFile) appendFileSync(runFile, `${JSON.stringify(record)}\n`);

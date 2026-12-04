@@ -23,6 +23,10 @@ export interface Session {
   promoCode?: string;
   shipping?: ShippingDetails;
   payment?: { last4: string; brand: string };
+  /** Cookie choice, when the store shows a consent dialog. */
+  consent?: "necessary" | "all";
+  /** Email from the contact step, when checkout asks for it on a step of its own. */
+  contactEmail?: string;
   /** One-shot messages shown on the next page view. */
   flash: { kind: "ok" | "error"; text: string }[];
 }

@@ -1,11 +1,13 @@
 /**
- * The store's UI vocabulary: visible labels, CSS classes and element ids.
- * Templates never hard-code these. The M3 mutation harness swaps in a different profile
- * (renamed classes, ids and buttons) without touching the templates, so a "site change"
- * is one object and can be reproduced exactly.
+ * The store's UI: visible labels, CSS classes, element ids, and a few layout knobs.
+ * Templates never hard-code these. The mutation harness (src/mutations/) swaps in a
+ * different profile without touching the templates, so a "site change" is one object
+ * and can be reproduced exactly.
  */
 export interface UiProfile {
   name: string;
+  /** Structural changes. DEFAULT_UI sets none of them. */
+  layout?: LayoutKnobs;
   labels: {
     addToCart: string;
     cart: string;
@@ -36,6 +38,24 @@ export interface UiProfile {
     promoInput: string;
     cartTotal: string;
   };
+}
+
+export type ShippingField = "name" | "address" | "city" | "postalCode";
+export type PaymentField = "cardName" | "cardNumber" | "cardExpiry" | "cardCvc";
+
+export interface LayoutKnobs {
+  /** Extra wrapper elements around the header's contents and the page content. */
+  wrapContent?: boolean;
+  /** Product-card titles as inline links in narrow cards, so long names wrap onto two lines. */
+  inlineCardLinks?: boolean;
+  /** Order of the shipping-address fields (default: name, address, city, postalCode). */
+  shippingFieldOrder?: ShippingField[];
+  /** Order of the payment fields (default: cardName, cardNumber, cardExpiry, cardCvc). */
+  paymentFieldOrder?: PaymentField[];
+  /** A cookie dialog over every page until the visitor chooses. */
+  consentBanner?: boolean;
+  /** Checkout asks for the email on a step of its own, before the address. */
+  splitCheckout?: boolean;
 }
 
 export const DEFAULT_UI: UiProfile = {

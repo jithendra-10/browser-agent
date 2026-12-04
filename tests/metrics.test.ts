@@ -69,4 +69,33 @@ describe("metrics", () => {
     expect(s.costPerRunUsd).toBeNull();
     expect(renderReport(s, [])).toContain("n/a (no price for a model used)");
   });
+
+  it("sums self-heal repairs and lists each one", () => {
+    const healed = record({
+      ui: "default+split-checkout",
+      heal: { overlaysDismissed: 1, clicksRetried: 0, bridges: 1, failed: 0 },
+      steps: [
+        {
+          index: 5,
+          kind: "act",
+          instruction: "Type %fullName% into the full name field",
+          ok: true,
+          ms: 1,
+          llmCalls: 2,
+          url: "http://x/checkout",
+          heal: [{ kind: "bridged", ok: true, detail: '"button Continue" -> /checkout/address' }],
+        },
+      ],
+    });
+    const s = summarize([
+      healed,
+      record({ ui: "default+split-checkout", heal: { overlaysDismissed: 1, clicksRetried: 0, bridges: 0, failed: 0 } }),
+    ]);
+    expect(s.ui).toBe("default+split-checkout");
+    expect(s.heal).toEqual({ overlaysDismissed: 2, clicksRetried: 0, bridges: 1, failed: 0 });
+    const md = renderReport(s, [healed]);
+    expect(md).toContain("| 2 | 0 | 1 | 0 |");
+    expect(md).toContain('| bridged | yes | "button Continue" -> /checkout/address |');
+    expect(summarize([record({})]).heal).toBeUndefined();
+  });
 });

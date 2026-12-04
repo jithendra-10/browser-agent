@@ -76,3 +76,43 @@ Each `extract()` makes an `Extraction` call and then a `Metadata` call ("progres
 - Stagehand 4.5.0 declares Node >= 22.18. Everything here, the e2e suite included, also runs on 22.11; npm prints an engine warning.
 - With a custom model, nothing in Stagehand's request needs a Browserbase key for local runs.
 - Stagehand sometimes logs `CDP response failed ... Cannot find context with specified id`. It comes from the agent's navigation probe (#2) evaluating in a document that is being replaced. The probe catches it, and the step goes on. It appears in baseline-only runs too, so the cache did not cause it.
+
+## 11. A mutation must change only what it says it changes
+
+**Seen:** the first `rename-ids-classes` run failed `price-001` and `compare-001`, which the mutation shouldn't touch.
+
+**Cause:** the store's stylesheet named the default classes directly. Renamed elements lost their styles, the product grid fell back to plain block layout, and the product names wrapped differently. That is #1 again, caused by the harness itself.
+
+**Done:** the stylesheet is rewritten with the same class map as the markup (`styleFor` in `src/store/render.ts`), so a renamed class keeps its style. Now the mutation renames classes and ids and changes nothing else; under every config it passes all 10 tasks.
+
+## 12. The wrapped-link mutation needs names that wrap onto exactly two lines
+
+**Seen:** the first `inline-card-links` attempt made product links inline, but every click still worked.
+
+**Cause:** the names wrapped onto three lines. A box that spans three lines has its centre on the middle line, which is link text. Only two lines put the centre in the gap (#1).
+
+**Done:** a probe measured every product name at several card widths. At 240px, every product name in all four categories and on the search page wraps onto exactly two lines, and every centre lands on the `<h2>` (re-checked 2026-12-04). That is the mutation's width.
+
+## 13. A dialog hides the page from the click, not from the model
+
+**Expected:** the `consent-banner` mutation's own description (written before it was measured) says content behind a modal dialog may be missing from the accessibility tree.
+
+**Seen:** it isn't. The tree Stagehand sends shows the page and the dialog together, so the model picks the right element. The click lands on the dialog instead, nothing happens, and `act()` reports success. The baseline then reads the wrong page: `price-001` reported the home page's $49 kettle as the sale kettle's price. Or it stops a few steps later with `no_element`.
+
+**Done:** self-heal looks for a covering dialog before every act and extract step, not after a click fails. It also runs a hit test when a click that should navigate doesn't, and if something covers the element, closes it and clicks again.
+
+## 14. Replaying without the fingerprint check ships the order to the wrong address
+
+**Seen:** `reorder-fields` swaps the street and city fields and puts the CVC before the expiry. With the fingerprint check off (`replay-unverified`), the replay typed the CVC into the expiry field. The store rejected the date, and the run stopped at "Place the order" with `no_element`. That failure is loud, and it hid the address swap.
+
+**Done:** `reorder-address-fields` was added after that measurement. It is the address swap alone, with payment unchanged. Unchecked, the replay typed the street into the city field and the city into the street field. The store accepted both, and the order was placed with no error. Only the checker caught it, after it learned to compare the order's name and address with the values the agent was given (`CheckContext.values`). The fingerprint check sends those steps back to the model (`stale`), and the order is right.
+
+## 15. How self-heal repairs, and what it refuses
+
+- **Every repair is an ordinary action.** Closing a dialog and following a new flow step go through the same path as any step: cache lookup, model choice, approval gate, allowlist, staging. What a repair learned is cached, so the next run replays it with no model call.
+  - A dismissal is cached under its own instruction and page.
+  - A bridge is cached as a variant of the step it was for, marked `bridge`. It is tried only after the step's own variants, so it is used only where the step isn't on the page.
+  - A click that needed to land inside the element's box is cached with `click: "own-box"`.
+- **A dismissal must decline.** The model is asked for the option that declines anything optional. The agent refuses a choice whose visible text accepts, agrees, allows all, subscribes or signs up. It judges the control's own text, not the model's description of it: a description like "declines optional cookies, accepts only necessary ones" contains "accepts".
+- **A bridge must be reversible and must load a page.** The step's instruction goes to the model with a request for the one control that leads on, and with an explicit ban on anything that places an order, pays, deletes or signs up. Whatever the model says, the agent's own irreversible-action rule is checked before the click. A refused bridge never reaches the approval gate, so it can't be approved by accident. The e2e test makes the model choose "Place order" and checks that the bridge was refused without the approval gate ever being asked. A step gets one bridge, learned or replayed from the cache, so cached bridges cannot chain or loop.
+- **A repaired replay is still a hit.** When a replayed click lands in the gap of a wrapped link, the agent retries inside the box. If that works, no model call was made, and the variant is updated in place.

@@ -122,6 +122,14 @@ function checkOrder(
   e.eq("promo code", order.promoCode ?? null, want.promo ?? null);
   if (want.country) e.eq("country", order.country, want.country);
   e.eq("order total (store)", order.totals.totalCents, totals.totalCents);
+  // What was typed where: a replay that fills the wrong field still places an order.
+  const v = ctx.values;
+  if (v) {
+    e.eq("shipping name", order.name, v.fullName);
+    e.eq("street address", order.address, v.street);
+    e.eq("city", order.city, v.city);
+    e.eq("postal code", order.postalCode, v.postalCode);
+  }
   const conf = obj(extracted, "confirmation");
   e.eq("order number (page)", conf.orderNumber, order.id);
   e.dollars("order total (page)", conf.total, totals.totalCents);

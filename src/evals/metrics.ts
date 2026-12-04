@@ -1,4 +1,5 @@
 import type { FailureKind, StepTrace } from "../agent/agent.js";
+import { emptyHealStats, type HealStats } from "../agent/heal.js";
 import type { LlmCall } from "../agent/llm.js";
 import { type CacheStats, emptyStats } from "../cache/store.js";
 import type { TaskCategory } from "../tasks/types.js";
@@ -9,6 +10,8 @@ export interface TaskRecord {
   config: string;
   /** "seed", or the store variant the run used ("drift"). Runs from before M2 have none: read as "seed". */
   site?: string;
+  /** The store UI profile's name ("default", or the mutations applied, e.g. "default+consent-banner"). */
+  ui?: string;
   taskId: string;
   category: TaskCategory;
   model: string;
@@ -25,8 +28,10 @@ export interface TaskRecord {
   costUsd: number | null;
   wallMs: number;
   approvals: number;
-  /** Cached config only: how the cache served this task. */
+  /** Configs with a cache: how it served this task. */
   cache?: CacheStats;
+  /** Self-heal config: the repairs made. */
+  heal?: HealStats;
   startedAt: string;
 }
 
@@ -46,6 +51,7 @@ export interface Summary {
   runId: string;
   config: string;
   site: string;
+  ui: string;
   model: string;
   effort: string;
   tasks: number;
@@ -60,6 +66,16 @@ export interface Summary {
   failureKinds: Record<string, number>;
   /** Summed over tasks, with hit rates. Absent for the baseline config. */
   cache?: CacheStats & { actionHitRate: number | null; extractHitRate: number | null };
+  /** Summed over tasks. Self-heal config only. */
+  heal?: HealStats;
+}
+
+function sumHeal(records: TaskRecord[]): HealStats | undefined {
+  const withHeal = records.filter((r) => r.heal);
+  if (withHeal.length === 0) return undefined;
+  const t = emptyHealStats();
+  for (const r of withHeal) for (const k of Object.keys(t) as (keyof HealStats)[]) t[k] += r.heal?.[k] ?? 0;
+  return t;
 }
 
 function sumCache(records: TaskRecord[]): Summary["cache"] {
@@ -93,10 +109,12 @@ export function summarize(records: TaskRecord[]): Summary {
   const costs = records.map((r) => r.costUsd);
   const succeeded = records.filter((r) => r.success).length;
   const cache = sumCache(records);
+  const heal = sumHeal(records);
   return {
     runId: first?.runId ?? "",
     config: first?.config ?? "",
     site: first?.site ?? "seed",
+    ui: first?.ui ?? "default",
     model: first?.model ?? "",
     effort: first?.effort ?? "",
     tasks: records.length,
@@ -116,5 +134,6 @@ export function summarize(records: TaskRecord[]): Summary {
     byCategory,
     failureKinds,
     ...(cache ? { cache } : {}),
+    ...(heal ? { heal } : {}),
   };
 }

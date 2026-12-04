@@ -1,13 +1,32 @@
 import { type Action, type ClientLLM, localBrowser, Stagehand } from "@browserbasehq/stagehand";
-import { pathShape, readFingerprint, sameFingerprint } from "../cache/fingerprint.js";
-import { type ActionVariant, actionKey, type CacheSession, type CacheStats } from "../cache/store.js";
+import { type Fingerprint, pathShape, readFingerprint, sameFingerprint } from "../cache/fingerprint.js";
+import {
+  type ActionEntry,
+  type ActionVariant,
+  actionKey,
+  type CacheSession,
+  type CacheStats,
+  pagePath,
+} from "../cache/store.js";
 import type { Task, Variables } from "../tasks/types.js";
-import { LlmOutputError, LlmRefusalError, type UsageMeter } from "./llm.js";
+import {
+  addHeal,
+  bridgeInstruction,
+  DISMISS_INSTRUCTION,
+  emptyHealStats,
+  expectsNavigation,
+  findOverlay,
+  type HealEvent,
+  type HealStats,
+  hitTest,
+  looksLikeAcceptance,
+} from "./heal.js";
+import { type LlmCall, LlmOutputError, LlmRefusalError, type UsageMeter } from "./llm.js";
 import { type Approver, isAllowedUrl, isIrreversible, type ProposedAction } from "./policy.js";
 import { pick, redact } from "./variables.js";
 
 /**
- * The step loop for both configs in the ablation table.
+ * The step loop for every config in the ablation and mutation tables.
  *
  * "baseline": every act step is observe (the model picks one element) -> policy checks ->
  * act on that exact element (no model call). Every extract step asks the model.
@@ -18,13 +37,22 @@ import { pick, redact } from "./variables.js";
  * else goes to the model, as in the baseline, and what the model chose is staged for the
  * cache. Extract steps go through the extraction memo (src/cache/extract-memo.ts).
  *
- * Replays pass the same approval gate and allowlist as model-chosen actions.
+ * "replay-unverified" (verifyReplays: false): the first cached variant is replayed as it is,
+ * with neither check. It exists to measure what the checks are worth.
+ *
+ * "self-heal" (heal: true): the cache, plus the repairs in heal.ts for a page that gets in the
+ * way: a dialog covering it, a click that does nothing, a step that moved to another page.
+ * What a repair learns is cached like any other action, so the next run does not repeat it.
+ *
+ * Every action, whether replayed, chosen by the model or part of a repair, passes the same
+ * approval gate and allowlist.
  */
 
 export type FailureKind =
   | "no_element"
   | "act_failed"
   | "extract_failed"
+  | "obstructed"
   | "policy_blocked_url"
   | "approval_denied"
   | "llm_refusal"
@@ -45,7 +73,10 @@ export interface StepTrace {
   url: string;
   action?: ProposedAction;
   approval?: { mode: string; approved: boolean };
+  /** The first cache lookup of the step that was not a hit, else "hit". */
   cache?: StepCache;
+  /** What self-heal did during the step. */
+  heal?: HealEvent[];
   error?: string;
 }
 
@@ -57,6 +88,7 @@ export interface AgentRun {
   finalUrl: string;
   wallMs: number;
   cache?: CacheStats;
+  heal?: HealStats;
 }
 
 export interface AgentOptions {
@@ -65,8 +97,12 @@ export interface AgentOptions {
   meter: UsageMeter;
   approver: Approver;
   variables: Variables;
-  /** Present in the "cached" config. Committed only if every step succeeds. */
+  /** Present in the cached configs. Committed only if every step succeeds. */
   cache?: CacheSession;
+  /** Self-heal (heal.ts). */
+  heal?: boolean;
+  /** Check a cached action's element before replaying it, and what it did after. Default true. */
+  verifyReplays?: boolean;
   headless?: boolean;
   stepTimeoutMs?: number;
 }
@@ -131,12 +167,18 @@ function toPlaceholders(text: string, vars: Variables): string {
   return out;
 }
 
+/** A step's own instruction, or the dismissal of something covering the page. Bridges are learned by bridge(). */
+type Purpose = "step" | "dismiss";
+
 export async function runAgent(task: Task, opts: AgentOptions): Promise<AgentRun> {
   const started = Date.now();
   const allowedHosts = [new URL(opts.storeUrl).hostname];
   const vars = pick(opts.variables, task.variables);
   const timeout = opts.stepTimeoutMs ?? 90_000;
   const cache = opts.cache;
+  const heal = opts.heal === true;
+  const verify = opts.verifyReplays !== false;
+  const healStats = emptyHealStats();
   const steps: StepTrace[] = [];
   const extracted: Record<string, unknown> = {};
   let failure: AgentRun["failure"];
@@ -174,20 +216,38 @@ export async function runAgent(task: Task, opts: AgentOptions): Promise<AgentRun
         url: await page.url(),
       };
       steps.push(trace);
+      const healEvents: HealEvent[] = [];
+      const noteHeal = (e: HealEvent) => {
+        healEvents.push(e);
+        addHeal(healStats, e);
+      };
+      const noteCache = (s: StepCache) => {
+        if (trace.cache === undefined || trace.cache === "hit") trace.cache = s;
+      };
+      // A person approves an action once per step, not again for a retry of the same click.
+      const approvedHere = new Set<string>();
 
-      /** Approval gate, then the action itself. The same path for model-chosen and replayed actions. */
-      const perform = async (action: Action, instruction: string): Promise<{ navigated: boolean }> => {
+      /** Approval gate, then the action. Every action of the step comes through here. */
+      const perform = async (
+        action: Action,
+        instruction: string,
+        how: "act" | "own-box" = "act",
+      ): Promise<{ navigated: boolean }> => {
         trace.action = action;
-        if (isIrreversible(action, trace.url)) {
-          const approved = await opts.approver.approve({
-            taskId: task.id,
-            stepIndex: index,
-            instruction,
-            action,
-            url: trace.url,
-          });
+        const url = await page.url();
+        const approval = `${pagePath(url)}\n${action.selector}`;
+        if (isIrreversible(action, url) && !approvedHere.has(approval)) {
+          const approved = await opts.approver.approve({ taskId: task.id, stepIndex: index, instruction, action, url });
           trace.approval = { mode: opts.approver.mode, approved };
           if (!approved) throw new StepError("approval_denied", `not approved: ${action.description}`);
+          approvedHere.add(approval);
+        }
+        if (how === "own-box") {
+          const hit = await hitTest(page, action.selector);
+          const point = hit.kind === "missed" ? hit.point : null;
+          if (point)
+            return { navigated: (await withNavigationSettle(page, () => page.click(point.x, point.y))).navigated };
+          // Otherwise the centre is on the element this time (or it is gone): an ordinary act.
         }
         const doAct = () => sh.act(action, { variables: vars, timeout });
         if (navigatesBy(action.method)) {
@@ -200,79 +260,267 @@ export async function runAgent(task: Task, opts: AgentOptions): Promise<AgentRun
         return { navigated: false };
       };
 
+      /** Stages what the model chose (after acting, so the page it led to is known). */
+      const stage = async (
+        key: string | undefined,
+        instruction: string,
+        url: string,
+        action: Action,
+        fingerprint: Fingerprint | null,
+        navigates: boolean,
+        learned: LlmCall[],
+        extra: Pick<ActionVariant, "bridge" | "click">,
+      ): Promise<void> => {
+        if (!cache || !key || !fingerprint) return;
+        cache.stageAction(key, instruction, url, {
+          action: {
+            selector: action.selector,
+            description: action.description,
+            method: action.method ?? "click",
+            arguments: (action.arguments ?? []).map((a) => toPlaceholders(a, opts.variables)),
+          },
+          fingerprint,
+          navigates,
+          pathAfter: pathShape(await page.url()),
+          ...extra,
+          learned: {
+            calls: learned.length,
+            tokens: learned.reduce((n, c) => n + c.input + c.cacheRead + c.cacheWrite + c.output, 0),
+            at: new Date().toISOString(),
+          },
+          hits: 0,
+        });
+      };
+
+      /**
+       * A click that should have loaded a page did not. If something covers the element, close it and
+       * click again; if the centre of its box is not on it (a wrapped link), click inside its own box.
+       * A repair's own clicks (`nested`) get only the second: closing a dialog to close a dialog goes nowhere.
+       */
+      const retryDeadClick = async (
+        action: Action,
+        instruction: string,
+        nested: boolean,
+      ): Promise<{ navigated: boolean; ownBox: boolean }> => {
+        const hit = await hitTest(page, action.selector);
+        if (hit.kind === "covered" && !nested) {
+          await dismissOverlay(`it covered "${action.description}"`);
+          const { navigated } = await perform(action, instruction);
+          noteHeal({
+            kind: "click_retried",
+            ok: navigated,
+            detail: `covered by "${hit.by}": closed it, clicked again`,
+          });
+          return { navigated, ownBox: false };
+        }
+        if (hit.kind === "missed" && hit.point) {
+          const p = hit.point;
+          const { navigated } = await withNavigationSettle(page, () => page.click(p.x, p.y));
+          noteHeal({
+            kind: "click_retried",
+            ok: navigated,
+            detail: `the centre of its box is on <${hit.by}>: clicked inside the element's own box`,
+          });
+          return { navigated, ownBox: navigated };
+        }
+        return { navigated: false, ownBox: false };
+      };
+
+      /** Closes whatever covers the page, through the cache like any action. Refuses a choice that accepts something. */
+      const dismissOverlay = async (why: string): Promise<void> => {
+        const overlay = await findOverlay(page);
+        if (!overlay) return;
+        try {
+          await actOn(DISMISS_INSTRUCTION, "dismiss", false);
+        } catch (err) {
+          const { message } = classify(err);
+          noteHeal({ kind: "overlay_dismissed", ok: false, detail: `"${overlay.label}" (${why}): ${message}` });
+          if (err instanceof StepError)
+            throw new StepError("obstructed", `could not close "${overlay.label}": ${message}`);
+          throw err;
+        }
+        const still = await findOverlay(page);
+        noteHeal({
+          kind: "overlay_dismissed",
+          ok: !still,
+          detail: `"${overlay.label}" (${why}), with "${trace.action?.description ?? "?"}"`,
+        });
+        if (still) throw new StepError("obstructed", `the page is still covered by "${still.label}"`);
+      };
+
+      /**
+       * The first variant whose element still looks the same. Bridges go last: they are for a page without the
+       * step. After one bridge they are skipped, so cached bridges can't chain or loop (A -> B -> A ...).
+       */
+      const pickVariant = async (entry: ActionEntry, allowBridge: boolean): Promise<ActionVariant | undefined> => {
+        const usable = allowBridge ? entry.variants : entry.variants.filter((v) => !v.bridge);
+        if (!verify) return usable[0];
+        const ordered = [...usable.filter((v) => !v.bridge), ...usable.filter((v) => v.bridge)];
+        for (const v of ordered) {
+          const fp = await readFingerprint(page, v.action.selector);
+          if (fp && sameFingerprint(fp, v.fingerprint)) return v;
+        }
+        return undefined;
+      };
+
+      /** Replays a cached variant and checks what it did. "learn" sends the instruction to the model. */
+      const replay = async (
+        instruction: string,
+        purpose: Purpose,
+        key: string,
+        url: string,
+        allowBridge: boolean,
+      ): Promise<"done" | "bridged" | "learn"> => {
+        if (!cache) return "learn";
+        const entry = cache.action(key);
+        if (!entry) {
+          noteCache("miss");
+          cache.stats.actionMisses++;
+          return "learn";
+        }
+        const match = await pickVariant(entry, allowBridge);
+        if (!match) {
+          noteCache("stale");
+          cache.stats.actionStale++;
+          return "learn";
+        }
+        const how = match.click === "own-box" ? "own-box" : "act";
+        if (!verify) {
+          // Replayed as it is. Only an act that errors (no element at that XPath) goes to the model.
+          try {
+            await perform({ ...match.action }, instruction, how);
+          } catch (err) {
+            if (!(err instanceof StepError && err.kind === "act_failed")) throw err;
+            noteCache("replay_failed");
+            cache.stats.actionReplayFailed++;
+            return "learn";
+          }
+          noteCache("hit");
+          cache.actionHit(key, match);
+          return match.bridge ? "bridged" : "done";
+        }
+        let { navigated } = await perform({ ...match.action }, instruction, how);
+        let ownBox = false;
+        if (heal && match.navigates && !navigated) {
+          ({ navigated, ownBox } = await retryDeadClick({ ...match.action }, instruction, purpose !== "step"));
+        }
+        if (match.navigates && !navigated) {
+          // Same-looking element, but the click did nothing (covered, or a wrapper took it): ask the model.
+          noteCache("replay_failed");
+          cache.stats.actionReplayFailed++;
+          cache.dropVariant(key, match);
+          return "learn";
+        }
+        if (navigated !== match.navigates || pathShape(await page.url()) !== match.pathAfter) {
+          // It did something, just not what it did before. Not repeated (it may not be safe to);
+          // the variant is dropped and the next steps go on from this page.
+          noteCache("diverged");
+          cache.stats.actionDiverged++;
+          cache.dropVariant(key, match);
+          return "done";
+        }
+        noteCache("hit");
+        cache.actionHit(key, match);
+        if (ownBox) cache.stageAction(key, instruction, url, { ...match, click: "own-box" });
+        return match.bridge ? "bridged" : "done";
+      };
+
+      /**
+       * The step is not on this page. The model picks the one control that leads on; it has to load a
+       * page and must not be irreversible. Cached under the step's own key, marked as a bridge.
+       */
+      const bridge = async (instruction: string, key: string | undefined, url: string): Promise<void> => {
+        const asked = bridgeInstruction(instruction);
+        const before = opts.meter.calls.length;
+        const observed = await sh.observe(asked, { variables: vars, timeout });
+        const action = observed.data[0];
+        const refuse = (why: string) => {
+          noteHeal({ kind: "bridged", ok: false, detail: why });
+          return new StepError("no_element", `the model found no element for this step, and ${why}`);
+        };
+        if (!action) throw refuse("nothing on the page leads on");
+        if (isIrreversible(action, url)) throw refuse(`"${action.description}" is irreversible, so not a way on`);
+        if (!(await expectsNavigation(page, action))) throw refuse(`"${action.description}" does not load a page`);
+        const learned = opts.meter.calls.slice(before);
+        const fingerprint = await readFingerprint(page, action.selector);
+        let { navigated } = await perform(action, asked);
+        let ownBox = false;
+        if (!navigated) ({ navigated, ownBox } = await retryDeadClick(action, asked, true));
+        if (!navigated) throw refuse(`"${action.description}" did not load a page`);
+        noteHeal({ kind: "bridged", ok: true, detail: `"${action.description}" -> ${pagePath(await page.url())}` });
+        await stage(key, instruction, url, action, fingerprint, true, learned, {
+          bridge: true,
+          ...(ownBox ? { click: "own-box" as const } : {}),
+        });
+      };
+
       /** The model chooses (one observe call), the agent acts, and with a cache the choice is staged. */
-      const learnAndPerform = async (instruction: string, key: string | undefined): Promise<void> => {
+      const learn = async (
+        instruction: string,
+        purpose: Purpose,
+        key: string | undefined,
+        url: string,
+        allowBridge: boolean,
+      ): Promise<void> => {
         const before = opts.meter.calls.length;
         const observed = await sh.observe(instruction, { variables: vars, timeout });
         const action = observed.data[0];
-        if (!action) throw new StepError("no_element", "the model found no element for this step");
-        const learnedCalls = opts.meter.calls.slice(before);
-        // Read before acting: after a navigation the element is gone.
-        const fingerprint = cache && key ? await readFingerprint(page, action.selector) : null;
-        const { navigated } = await perform(action, instruction);
-        if (cache && key && fingerprint) {
-          const variant: ActionVariant = {
-            action: {
-              selector: action.selector,
-              description: action.description,
-              method: action.method ?? "click",
-              arguments: (action.arguments ?? []).map((a) => toPlaceholders(a, opts.variables)),
-            },
-            fingerprint,
-            navigates: navigated,
-            pathAfter: pathShape(await page.url()),
-            learned: {
-              calls: learnedCalls.length,
-              tokens: learnedCalls.reduce((n, c) => n + c.input + c.cacheRead + c.cacheWrite + c.output, 0),
-              at: new Date().toISOString(),
-            },
-            hits: 0,
-          };
-          cache.stageAction(key, instruction, trace.url, variant);
+        if (!action) {
+          if (heal && purpose === "step") {
+            // A dialog that appeared after the pre-step check: close it and ask again.
+            if (await findOverlay(page)) {
+              await dismissOverlay("the step found nothing behind it");
+              return actOn(instruction, purpose, allowBridge);
+            }
+            if (allowBridge) {
+              await bridge(instruction, key, url);
+              return actOn(instruction, purpose, false);
+            }
+          }
+          throw new StepError("no_element", "the model found no element for this step");
         }
+        const learned = opts.meter.calls.slice(before);
+        // Read before acting: after a navigation the element is gone.
+        const fingerprint = await readFingerprint(page, action.selector);
+        // Judged by what the control says, not by the model's description of it.
+        if (
+          purpose === "dismiss" &&
+          looksLikeAcceptance(fingerprint ? `${fingerprint.text} ${fingerprint.label}` : action.description)
+        )
+          throw new StepError("obstructed", `refused "${action.description}": it accepts something optional`);
+        const expected = heal && (await expectsNavigation(page, action));
+        let { navigated } = await perform(action, instruction);
+        let ownBox = false;
+        if (expected && !navigated) {
+          ({ navigated, ownBox } = await retryDeadClick(action, instruction, purpose !== "step"));
+          if (!navigated) {
+            noteHeal({ kind: "click_retried", ok: false, detail: `"${action.description}" did not load a page` });
+            throw new StepError("act_failed", `the click should have loaded a page and did not: ${action.description}`);
+          }
+        }
+        await stage(key, instruction, url, action, fingerprint, navigated, learned, ownBox ? { click: "own-box" } : {});
+      };
+
+      /** One instruction, done: replayed from the cache if a variant still fits, otherwise the model chooses. */
+      const actOn = async (instruction: string, purpose: Purpose, allowBridge: boolean): Promise<void> => {
+        const url = await page.url();
+        const key = cache ? actionKey(instruction, url) : undefined;
+        if (key) {
+          const r = await replay(instruction, purpose, key, url, allowBridge);
+          if (r === "done") return;
+          // A bridge leads to the page the step is on; look the step up again there.
+          if (r === "bridged") return actOn(instruction, purpose, false);
+        }
+        await learn(instruction, purpose, key, url, allowBridge);
       };
 
       const extractStatsBefore = cache ? { hits: cache.stats.extractHits, misses: cache.stats.extractMisses } : null;
       try {
+        if (heal && step.kind !== "goto") await dismissOverlay("it covered the page");
         if (step.kind === "goto") {
           await page.goto(new URL(step.path, opts.storeUrl).toString());
-        } else if (step.kind === "act" && !cache) {
-          await learnAndPerform(step.instruction, undefined);
-        } else if (step.kind === "act" && cache) {
-          const key = actionKey(step.instruction, trace.url);
-          const entry = cache.action(key);
-          let match: ActionVariant | undefined;
-          for (const v of entry?.variants ?? []) {
-            const fp = await readFingerprint(page, v.action.selector);
-            if (fp && sameFingerprint(fp, v.fingerprint)) {
-              match = v;
-              break;
-            }
-          }
-          if (!match) {
-            trace.cache = entry ? "stale" : "miss";
-            cache.stats[entry ? "actionStale" : "actionMisses"]++;
-            await learnAndPerform(step.instruction, key);
-          } else {
-            const { navigated } = await perform({ ...match.action }, step.instruction);
-            const landed = pathShape(await page.url());
-            if (match.navigates && !navigated) {
-              // Same-looking element, but the click did nothing (covered, or a wrapper took it): ask the model.
-              trace.cache = "replay_failed";
-              cache.stats.actionReplayFailed++;
-              cache.dropVariant(key, match);
-              await learnAndPerform(step.instruction, key);
-            } else if (navigated !== match.navigates || landed !== match.pathAfter) {
-              // It did something, just not what it did before. Not repeated (it may not be safe to);
-              // the variant is dropped and the next steps go on from this page.
-              trace.cache = "diverged";
-              cache.stats.actionDiverged++;
-              cache.dropVariant(key, match);
-            } else {
-              trace.cache = "hit";
-              cache.actionHit(key, match);
-            }
-          }
+        } else if (step.kind === "act") {
+          await actOn(step.instruction, "step", true);
         } else if (step.kind === "extract") {
           const result = await sh.extract(step.instruction, step.schema, { timeout }).catch((err: unknown) => {
             // Model errors keep their own kind; anything else (schema validation, page errors) is an extract failure.
@@ -305,6 +553,8 @@ export async function runAgent(task: Task, opts: AgentOptions): Promise<AgentRun
               : {}),
           };
         }
+        if (healEvents.length > 0)
+          trace.heal = healEvents.map((e) => ({ ...e, detail: redact(e.detail, opts.variables) }));
       }
       if (failure) break;
     }
@@ -328,5 +578,6 @@ export async function runAgent(task: Task, opts: AgentOptions): Promise<AgentRun
     finalUrl,
     wallMs: Date.now() - started,
     ...(cache ? { cache: { ...cache.stats } } : {}),
+    ...(heal ? { heal: healStats } : {}),
   };
 }

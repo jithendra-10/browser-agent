@@ -35,6 +35,13 @@ export interface ActionVariant {
   navigates: boolean;
   /** pathShape() of the page after the action. */
   pathAfter: string;
+  /**
+   * Self-heal learned that this step is not on this page: the action leads to the page where it is
+   * (a "Continue" button on a new checkout step). Replayed, then the step is looked up again there.
+   */
+  bridge?: boolean;
+  /** Self-heal learned that a click at the centre misses (a wrapped link): click inside the element's own box. */
+  click?: "own-box";
   /** The model calls it took to learn this, as measured then. */
   learned: { calls: number; tokens: number; at: string };
   hits: number;
@@ -153,6 +160,11 @@ export class CacheStore {
     const data = JSON.parse(readFileSync(file, "utf8")) as CacheFile;
     if (data.version !== CACHE_VERSION) return new CacheStore(file);
     return new CacheStore(file, data);
+  }
+
+  /** An in-memory copy: runs that must each start from the same cache get one apiece. */
+  clone(): CacheStore {
+    return new CacheStore(null, structuredClone(this.data));
   }
 
   action(key: string): ActionEntry | undefined {

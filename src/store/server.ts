@@ -5,6 +5,7 @@ import { type Catalog, money, priceCart, product, promo, type Totals } from "./c
 import { authorize } from "./payments.js";
 import {
   cartPage,
+  contactPage,
   homePage,
   layout,
   notFoundPage,
@@ -132,7 +133,8 @@ export function createStore(opts: StoreOptions): { server: Server; state: StoreS
 
     const session = state.session(cookie(req, SID));
     res.setHeader("set-cookie", `${SID}=${session.id}; Path=/; HttpOnly; SameSite=Lax`);
-    const ctx: PageContext = { catalog, ui, session };
+    const ctx: PageContext = { catalog, ui, session, path: url.pathname + url.search };
+    const split = ui.layout?.splitCheckout === true;
     const page = (status: number, title: string, body: string) => send(res, status, layout(ctx, title, body));
 
     if (method === "GET") {
@@ -168,6 +170,12 @@ export function createStore(opts: StoreOptions): { server: Server; state: StoreS
       }
       if (path === "/checkout") {
         if (session.cart.length === 0) return redirect(res, "/cart");
+        if (split) return page(200, "Checkout", contactPage(ctx, session.contactEmail ?? "", []));
+        return page(200, "Checkout", shippingPage(ctx, session.shipping ?? {}, []));
+      }
+      if (path === "/checkout/address" && split) {
+        if (session.cart.length === 0) return redirect(res, "/cart");
+        if (!session.contactEmail) return redirect(res, "/checkout");
         return page(200, "Checkout", shippingPage(ctx, session.shipping ?? {}, []));
       }
       if (path === "/checkout/payment") {
@@ -275,10 +283,28 @@ export function createStore(opts: StoreOptions): { server: Server; state: StoreS
       return redirect(res, "/cart");
     }
 
+    if (path === "/consent" && ui.layout?.consentBanner) {
+      const choice = body.get("choice");
+      if (choice === "necessary" || choice === "all") session.consent = choice;
+      const back = body.get("back") ?? "/";
+      // Only a path on this store: never an open redirect.
+      return redirect(res, back.startsWith("/") && !back.startsWith("//") ? back : "/");
+    }
+
+    if (path === "/checkout/contact" && split) {
+      if (session.cart.length === 0) return redirect(res, "/cart");
+      const email = (body.get("email") ?? "").trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+        return page(400, "Checkout", contactPage(ctx, email, ["Enter a valid email address."]));
+      session.contactEmail = email;
+      return redirect(res, "/checkout/address");
+    }
+
     if (path === "/checkout/shipping") {
       if (session.cart.length === 0) return redirect(res, "/cart");
+      if (split && !session.contactEmail) return redirect(res, "/checkout");
       const values: ShippingDetails = {
-        email: (body.get("email") ?? "").trim(),
+        email: split ? (session.contactEmail ?? "") : (body.get("email") ?? "").trim(),
         name: (body.get("name") ?? "").trim(),
         address: (body.get("address") ?? "").trim(),
         city: (body.get("city") ?? "").trim(),

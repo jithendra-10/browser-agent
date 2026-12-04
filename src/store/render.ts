@@ -1,6 +1,6 @@
 import { availability, type Catalog, money, type Product, type Totals } from "./catalog.js";
 import type { Order, Session, ShippingDetails } from "./state.js";
-import type { UiProfile } from "./ui.js";
+import { DEFAULT_UI, type PaymentField, type ShippingField, type UiProfile } from "./ui.js";
 
 export function esc(value: unknown): string {
   return String(value)
@@ -15,6 +15,8 @@ export interface PageContext {
   catalog: Catalog;
   ui: UiProfile;
   session: Session;
+  /** Path and query of the page being rendered (the consent dialog returns here). */
+  path: string;
 }
 
 const STYLE = `
@@ -39,12 +41,68 @@ label{display:block;margin:.5rem 0 .2rem}
 fieldset{border:1px solid #ddd;border-radius:8px;margin-bottom:1rem}
 `;
 
+// Mutation: product titles as inline links in narrow cards, the layout behind docs/findings.md #1.
+const INLINE_CARD_LINKS_STYLE = `
+.grid{grid-template-columns:repeat(auto-fill,240px)}
+.product-card h2{line-height:1.8}
+.product-card h2 a{display:inline}
+`;
+
+const CONSENT_STYLE = `
+.consent-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:1000}
+.consent{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:1001;background:#fff;
+  padding:1.5rem 2rem;border-radius:10px;max-width:420px;box-shadow:0 10px 40px rgba(0,0,0,.3)}
+.consent form{display:flex;gap:.8rem;margin-top:1rem}
+`;
+
+function consentDialog(ctx: PageContext): string {
+  if (!ctx.ui.layout?.consentBanner || ctx.session.consent) return "";
+  return `<div class="consent-backdrop"></div>
+<div class="consent" role="dialog" aria-modal="true" aria-labelledby="consent-title">
+  <h2 id="consent-title">Cookie preferences</h2>
+  <p>We use cookies to run the store and, if you agree, to measure visits.</p>
+  <form action="/consent" method="post">
+    <input type="hidden" name="back" value="${esc(ctx.path)}">
+    <button class="btn btn-secondary" type="submit" name="choice" value="necessary">Only necessary cookies</button>
+    <button class="btn btn-primary" type="submit" name="choice" value="all">Accept all cookies</button>
+  </form>
+</div>`;
+}
+
+/**
+ * The stylesheet, written against DEFAULT_UI's class names, with each class renamed the way
+ * the profile renames it. A real class rename ships with its stylesheet; without this, renaming
+ * classes would also drop the styling and change the layout.
+ */
+function styleFor(ui: UiProfile): string {
+  const css = `${STYLE}${ui.layout?.inlineCardLinks ? INLINE_CARD_LINKS_STYLE : ""}${ui.layout?.consentBanner ? CONSENT_STYLE : ""}`;
+  const map = new Map<string, string>();
+  for (const key of Object.keys(DEFAULT_UI.cls) as (keyof UiProfile["cls"])[]) {
+    const from = DEFAULT_UI.cls[key].split(" ");
+    const to = ui.cls[key].split(" ");
+    if (from.length === to.length) for (const [i, f] of from.entries()) map.set(f, to[i] as string);
+  }
+  // Class names are [\w-] only, so they need no escaping inside the pattern.
+  const names = [...map.keys()].sort((a, b) => b.length - a.length);
+  if (names.length === 0) return css;
+  const selector = new RegExp(String.raw`\.(${names.join("|")})(?![\w-])`, "g");
+  return css.replace(selector, (_, n: string) => `.${map.get(n) ?? n}`);
+}
+
+/** "Step 2 of 3"; the split checkout has a contact step first. */
+function stepOf(ctx: PageContext, n: number): string {
+  const split = ctx.ui.layout?.splitCheckout === true;
+  return `<p>Step ${split ? n + 1 : n} of ${split ? 4 : 3}</p>`;
+}
+
 function cartCount(session: Session): number {
   return session.cart.reduce((n, l) => n + l.qty, 0);
 }
 
 export function layout(ctx: PageContext, title: string, body: string): string {
   const { catalog, ui, session } = ctx;
+  const wrap = ui.layout?.wrapContent === true;
+  const style = styleFor(ui);
   const flash = session.flash
     .map(
       (f) => `<div role="status" class="${f.kind === "ok" ? ui.cls.flashOk : ui.cls.flashError}">${esc(f.text)}</div>`,
@@ -54,9 +112,9 @@ export function layout(ctx: PageContext, title: string, body: string): string {
   const nav = catalog.categories.map((c) => `<a href="/category/${c.slug}">${esc(c.name)}</a>`).join("");
   return `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><title>${esc(title)} | ${esc(catalog.storeName)}</title><style>${STYLE}</style></head>
+<head><meta charset="utf-8"><title>${esc(title)} | ${esc(catalog.storeName)}</title><style>${style}</style></head>
 <body>
-<header>
+<header>${wrap ? `<div class="bar" style="display:contents">` : ""}
   <a class="brand" href="/">${esc(catalog.storeName)}</a>
   <nav aria-label="Categories">${nav}<a href="/products">All products</a></nav>
   <form action="/search" method="get" role="search">
@@ -65,13 +123,14 @@ export function layout(ctx: PageContext, title: string, body: string): string {
     <button type="submit">${esc(ui.labels.search)}</button>
   </form>
   <a href="/cart">${esc(ui.labels.cart)} (${cartCount(session)})</a>
-</header>
+${wrap ? "</div>" : ""}</header>
 <div class="${ui.cls.banner}">${esc(catalog.banner)}</div>
-<main>
+<main>${wrap ? `<div class="page"><div class="page-inner">` : ""}
 ${flash}
 ${body}
-</main>
+${wrap ? "</div></div>" : ""}</main>
 <footer><main><small>Test store. Payments run in test mode and nothing is charged.</small></main></footer>
+${consentDialog(ctx)}
 </body>
 </html>`;
 }
@@ -219,8 +278,24 @@ ${totalsTable(ui, totals)}
 
 const COUNTRIES = ["United States", "Canada", "United Kingdom"];
 
+const SHIPPING_FIELDS: ShippingField[] = ["name", "address", "city", "postalCode"];
+const PAYMENT_FIELDS: PaymentField[] = ["cardName", "cardNumber", "cardExpiry", "cardCvc"];
+
+/** Contact step of the split checkout (mutation): the email on a page of its own. */
+export function contactPage(ctx: PageContext, email: string, errors: string[]): string {
+  const { ui } = ctx;
+  return `<h1>Checkout: contact</h1>
+<p>Step 1 of 4</p>
+${errors.map((e) => `<div role="alert" class="${ui.cls.flashError}">${esc(e)}</div>`).join("")}
+<form action="/checkout/contact" method="post">
+<fieldset><legend>Contact</legend><label for="email">Email</label><input id="email" name="email" type="email" value="${esc(email)}" autocomplete="email"></fieldset>
+<button class="${ui.cls.primaryButton}" type="submit">Continue</button>
+</form>`;
+}
+
 export function shippingPage(ctx: PageContext, values: Partial<ShippingDetails>, errors: string[]): string {
   const { ui, catalog } = ctx;
+  const split = ui.layout?.splitCheckout === true;
   const field = (id: keyof ShippingDetails, label: string, type = "text", autocomplete = "") =>
     `<label for="${id}">${label}</label><input id="${id}" name="${id}" type="${type}" value="${esc(values[id] ?? "")}"${autocomplete ? ` autocomplete="${autocomplete}"` : ""}>`;
   const countries = COUNTRIES.map(
@@ -232,16 +307,20 @@ export function shippingPage(ctx: PageContext, values: Partial<ShippingDetails>,
         `<label><input type="radio" name="shippingId" value="${s.id}"${(values.shippingId ?? "standard") === s.id ? " checked" : ""}> ${esc(s.label)}: ${money(s.priceCents)}</label>`,
     )
     .join("");
-  return `<h1>Checkout: shipping</h1>
-<p>Step 1 of 3</p>
+  const addressFields: Record<ShippingField, string> = {
+    name: field("name", "Full name", "text", "name"),
+    address: field("address", "Street address", "text", "street-address"),
+    city: field("city", "City"),
+    postalCode: field("postalCode", "Postal code", "text", "postal-code"),
+  };
+  const order = ui.layout?.shippingFieldOrder ?? SHIPPING_FIELDS;
+  return `<h1>Checkout: ${split ? "address" : "shipping"}</h1>
+${stepOf(ctx, 1)}
 ${errors.map((e) => `<div role="alert" class="${ui.cls.flashError}">${esc(e)}</div>`).join("")}
 <form action="/checkout/shipping" method="post">
-<fieldset><legend>Contact</legend>${field("email", "Email", "email", "email")}</fieldset>
+${split ? "" : `<fieldset><legend>Contact</legend>${field("email", "Email", "email", "email")}</fieldset>`}
 <fieldset><legend>Shipping address</legend>
-${field("name", "Full name", "text", "name")}
-${field("address", "Street address", "text", "street-address")}
-${field("city", "City")}
-${field("postalCode", "Postal code", "text", "postal-code")}
+${order.map((f) => addressFields[f]).join("\n")}
 <label for="country">Country</label><select id="country" name="country">${countries}</select>
 </fieldset>
 <fieldset><legend>Shipping method</legend>${methods}</fieldset>
@@ -251,15 +330,18 @@ ${field("postalCode", "Postal code", "text", "postal-code")}
 
 export function paymentPage(ctx: PageContext, errors: string[], nameOnCard = ""): string {
   const { ui } = ctx;
+  const fields: Record<PaymentField, string> = {
+    cardName: `<label for="cardName">Name on card</label><input id="cardName" name="cardName" type="text" value="${esc(nameOnCard)}" autocomplete="cc-name">`,
+    cardNumber: `<label for="cardNumber">Card number</label><input id="cardNumber" name="cardNumber" type="text" inputmode="numeric" autocomplete="cc-number">`,
+    cardExpiry: `<label for="cardExpiry">Expiry date (MM/YY)</label><input id="cardExpiry" name="cardExpiry" type="text" autocomplete="cc-exp">`,
+    cardCvc: `<label for="cardCvc">CVC</label><input id="cardCvc" name="cardCvc" type="text" inputmode="numeric" autocomplete="cc-csc">`,
+  };
   return `<h1>Checkout: payment</h1>
-<p>Step 2 of 3</p>
+${stepOf(ctx, 2)}
 <p>Test mode: no real charge is made.</p>
 ${errors.map((e) => `<div role="alert" class="${ui.cls.flashError}">${esc(e)}</div>`).join("")}
 <form action="/checkout/payment" method="post">
-<label for="cardName">Name on card</label><input id="cardName" name="cardName" type="text" value="${esc(nameOnCard)}" autocomplete="cc-name">
-<label for="cardNumber">Card number</label><input id="cardNumber" name="cardNumber" type="text" inputmode="numeric" autocomplete="cc-number">
-<label for="cardExpiry">Expiry date (MM/YY)</label><input id="cardExpiry" name="cardExpiry" type="text" autocomplete="cc-exp">
-<label for="cardCvc">CVC</label><input id="cardCvc" name="cardCvc" type="text" inputmode="numeric" autocomplete="cc-csc">
+${(ui.layout?.paymentFieldOrder ?? PAYMENT_FIELDS).map((f) => fields[f]).join("\n")}
 <p><button class="${ui.cls.primaryButton}" type="submit">${esc(ui.labels.continueToReview)}</button></p>
 </form>`;
 }
@@ -275,7 +357,7 @@ export function reviewPage(ctx: PageContext, lines: ViewLine[], totals: Totals):
     )
     .join("");
   return `<h1>Checkout: review your order</h1>
-<p>Step 3 of 3</p>
+${stepOf(ctx, 3)}
 <table aria-label="Items"><thead><tr><th>Item</th><th>Quantity</th><th>Line total</th></tr></thead><tbody>${items}</tbody></table>
 <h2>Ship to</h2>
 <p>${esc(s.name)}<br>${esc(s.address)}<br>${esc(s.city)} ${esc(s.postalCode)}<br>${esc(s.country)}</p>

@@ -25,14 +25,17 @@ function parseTree(text: string): Node[] {
   return nodes;
 }
 
-interface Rule {
+export interface Rule {
   when: RegExp;
+  /** One role, or several separated by "|", tried in that order. */
   role: string;
   name: RegExp;
   method: string;
   args?: (m: RegExpExecArray) => string[];
 }
 
+// Names accept the wordings of the "rename-buttons" mutation (src/mutations/), as a model
+// reading the instruction would: "Add to bag" adds to the cart, "Basket (1)" opens it.
 const RULES: Rule[] = [
   { when: /^Open the (\w+) category$/, role: "link", name: /^$1$/, method: "click" },
   { when: /^Go back to the (\w+) category$/, role: "link", name: /^Back to $1$/, method: "click" },
@@ -44,7 +47,7 @@ const RULES: Rule[] = [
     method: "fill",
     args: (m) => [m[1] as string],
   },
-  { when: /^Submit the product search$/, role: "button", name: /^Search$/, method: "click" },
+  { when: /^Submit the product search$/, role: "button", name: /^(Search|Go)$/, method: "click" },
   {
     when: /^Choose the (\w+) color$/,
     role: "select",
@@ -66,9 +69,8 @@ const RULES: Rule[] = [
     method: "fill",
     args: (m) => [m[1] as string],
   },
-  // "Add to bag" is the renamed button in the cache fallback test; a model would take either.
   { when: /^Add the product to the cart$/, role: "button", name: /^Add to (cart|bag)$/, method: "click" },
-  { when: /^Open the cart$/, role: "link", name: /^Cart \(\d+\)$/, method: "click" },
+  { when: /^Open the cart$/, role: "link", name: /^(Cart|Basket) \(\d+\)$/, method: "click" },
   {
     when: /^Type (\S+) into the promo code field$/,
     role: "textbox",
@@ -76,8 +78,8 @@ const RULES: Rule[] = [
     method: "fill",
     args: (m) => [m[1] as string],
   },
-  { when: /^Apply the promo code$/, role: "button", name: /^Apply$/, method: "click" },
-  { when: /^Go to checkout from the cart$/, role: "link", name: /^Checkout$/, method: "click" },
+  { when: /^Apply the promo code$/, role: "button", name: /^(Apply|Redeem)$/, method: "click" },
+  { when: /^Go to checkout from the cart$/, role: "link", name: /^(Proceed to )?[Cc]heckout$/, method: "click" },
   {
     when: /^Type (%\w+%) into the email field$/,
     role: "textbox",
@@ -121,7 +123,12 @@ const RULES: Rule[] = [
     args: (m) => [m[1] as string],
   },
   { when: /^Choose express shipping$/, role: "radio", name: /^Express/, method: "click" },
-  { when: /^Continue to the payment step$/, role: "button", name: /^Continue to payment$/, method: "click" },
+  {
+    when: /^Continue to the payment step$/,
+    role: "button",
+    name: /^(Continue to payment|Next: payment)$/,
+    method: "click",
+  },
   {
     when: /^Type (%\w+%) into the name on card field$/,
     role: "textbox",
@@ -150,28 +157,50 @@ const RULES: Rule[] = [
     method: "fill",
     args: (m) => [m[1] as string],
   },
-  { when: /^Continue to the order review step$/, role: "button", name: /^Continue to review$/, method: "click" },
-  { when: /^Place the order$/, role: "button", name: /^Place order$/, method: "click" },
+  {
+    when: /^Continue to the order review step$/,
+    role: "button",
+    name: /^(Continue to review|Review your order)$/,
+    method: "click",
+  },
+  { when: /^Place the order$/, role: "button", name: /^(Place order|Complete purchase)$/, method: "click" },
+  // Self-heal (src/agent/heal.ts): close a dialog by declining what is optional, and find the
+  // control that leads on to the next part of a flow (never one that places, completes or pays).
+  {
+    when: /^Close the dialog or banner covering the page/,
+    role: "button",
+    name: /only necessary|reject|decline/i,
+    method: "click",
+  },
+  {
+    when: /^This page has nothing for the step /,
+    role: "button|link",
+    name: /^(continue|next)\b(?!.*\b(shopping|place|complete|pay)\b)/i,
+    method: "click",
+  },
 ];
 
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export function observeFor(instruction: string, tree: string) {
+export function observeFor(instruction: string, tree: string, first: Rule[] = []) {
   const nodes = parseTree(tree);
-  for (const rule of RULES) {
+  for (const rule of [...first, ...RULES]) {
     const m = rule.when.exec(instruction);
     if (!m) continue;
     // "$1" in a name pattern is the instruction's first capture, matched literally.
-    const name = new RegExp(rule.name.source.replace("$1", escapeRe(m[1] ?? "")));
-    const node = nodes.find((n) => n.role === rule.role && name.test(n.name));
+    const name = new RegExp(rule.name.source.replace("$1", escapeRe(m[1] ?? "")), rule.name.flags);
+    const node = rule.role
+      .split("|")
+      .map((role) => nodes.find((n) => n.role === role && name.test(n.name)))
+      .find((n) => n !== undefined);
     if (!node) return { elements: [] };
     return {
       elements: [
         {
           elementId: node.id,
-          description: `${rule.role} ${node.name}`,
+          description: `${node.role} ${node.name}`,
           method: rule.method,
           arguments: rule.args?.(m) ?? [],
         },
@@ -254,7 +283,14 @@ export interface ScriptedModel {
   requests: string[];
 }
 
-export function scriptedLLM(meter: UsageMeter, opts: { failObserve?: boolean } = {}): ScriptedModel {
+export function scriptedLLM(
+  meter: UsageMeter,
+  opts: {
+    failObserve?: boolean;
+    /** Tried before the built-in rules: a test makes the model choose something else. */
+    rules?: Rule[];
+  } = {},
+): ScriptedModel {
   const requests: string[] = [];
   const llm = {
     async generate(req: Req) {
@@ -266,7 +302,7 @@ export function scriptedLLM(meter: UsageMeter, opts: { failObserve?: boolean } =
       if (name === "Observation") {
         const m = /^instruction: (.*)\nAccessibility Tree: \n([\s\S]*)$/.exec(text);
         if (!m) throw new Error("unexpected observe prompt");
-        structured = opts.failObserve ? { elements: [] } : observeFor(m[1] as string, m[2] as string);
+        structured = opts.failObserve ? { elements: [] } : observeFor(m[1] as string, m[2] as string, opts.rules);
       } else if (name === "Extraction") {
         const m = /^Instruction: (.*)\nDOM: ([\s\S]*)$/.exec(text);
         if (!m) throw new Error("unexpected extract prompt");

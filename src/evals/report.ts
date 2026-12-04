@@ -1,0 +1,58 @@
+import type { Summary, TaskRecord } from "./metrics.js";
+
+const fmt = {
+  pct: (x: number) => `${(x * 100).toFixed(1)}%`,
+  int: (x: number | null) => (x === null ? "n/a" : Math.round(x).toLocaleString("en-US")),
+  usd: (x: number | null) => (x === null ? "n/a (no price for a model used)" : `$${x.toFixed(4)}`),
+  sec: (ms: number | null) => (ms === null ? "n/a" : `${(ms / 1000).toFixed(1)} s`),
+};
+
+export function renderReport(summary: Summary, records: TaskRecord[]): string {
+  const cats = Object.entries(summary.byCategory)
+    .map(([c, v]) => `| ${c} | ${v.succeeded}/${v.tasks} |`)
+    .join("\n");
+  const rows = records
+    .map((r) => {
+      const why = r.success
+        ? ""
+        : r.failure
+          ? `${r.failure.kind} at step ${r.failure.stepIndex}: ${r.failure.message}`
+          : r.problems.join("; ");
+      return `| ${r.taskId} | ${r.success ? "pass" : "FAIL"} | ${r.steps.length} | ${r.llmCalls.length} | ${fmt.int(r.tokens.total)} | ${fmt.usd(r.costUsd)} | ${fmt.sec(r.wallMs)} | ${why.replaceAll("|", "\\|").slice(0, 200)} |`;
+    })
+    .join("\n");
+  const kinds = Object.entries(summary.failureKinds)
+    .map(([k, n]) => `- ${k}: ${n}`)
+    .join("\n");
+  return `# Eval run ${summary.runId}
+
+- Config: \`${summary.config}\`
+- Model: \`${summary.model}\`, effort \`${summary.effort}\`
+- Tasks: ${summary.tasks}
+
+## Headline
+
+| Task success | Tokens/run | LLM calls/run | p50 latency | p95 latency | $/run |
+|---|---|---|---|---|---|
+| ${summary.succeeded}/${summary.tasks} (${fmt.pct(summary.successRate)}) | ${fmt.int(summary.tokensPerRun)} | ${summary.llmCallsPerRun?.toFixed(1) ?? "n/a"} | ${fmt.sec(summary.p50LatencyMs)} | ${fmt.sec(summary.p95LatencyMs)} | ${fmt.usd(summary.costPerRunUsd)} |
+
+Tokens count input (uncached, cache read and cache write) plus output, thinking included.
+Latency is wall-clock per task, browser launch included.
+
+## By category
+
+| Category | Passed |
+|---|---|
+${cats}
+
+## Failures by kind
+
+${kinds || "None."}
+
+## Tasks
+
+| Task | Result | Steps run | LLM calls | Tokens | Cost | Wall-clock | Why it failed |
+|---|---|---|---|---|---|---|---|
+${rows}
+`;
+}

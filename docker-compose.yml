@@ -1,0 +1,10 @@
+services:
+  store:
+    build:
+      context: .
+      dockerfile: store/docker/Dockerfile
+    ports:
+      - "127.0.0.1:4100:4100"
+    environment:
+      # Empty means a random token, printed at startup.
+      STORE_ADMIN_TOKEN: ${STORE_ADMIN_TOKEN:-}

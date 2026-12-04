@@ -1,0 +1,95 @@
+import type { FailureKind, StepTrace } from "../agent/baseline.js";
+import type { LlmCall } from "../agent/llm.js";
+import type { TaskCategory } from "../tasks/types.js";
+
+/** One line of evals/runs/<run>.jsonl. */
+export interface TaskRecord {
+  runId: string;
+  config: string;
+  taskId: string;
+  category: TaskCategory;
+  model: string;
+  effort: string;
+  /** Agent finished every step and the checker found nothing wrong. */
+  success: boolean;
+  agentStatus: "completed" | "failed";
+  failure?: { stepIndex: number; kind: FailureKind; message: string };
+  problems: string[];
+  extracted: Record<string, unknown>;
+  steps: StepTrace[];
+  llmCalls: LlmCall[];
+  tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; thinking: number; total: number };
+  costUsd: number | null;
+  wallMs: number;
+  approvals: number;
+  startedAt: string;
+}
+
+export function percentile(values: number[], p: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  // Nearest-rank: the smallest value with at least p% of the data at or below it.
+  const rank = Math.max(1, Math.ceil((p / 100) * sorted.length));
+  return sorted[rank - 1] ?? null;
+}
+
+function mean(values: number[]): number | null {
+  return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+}
+
+export interface Summary {
+  runId: string;
+  config: string;
+  model: string;
+  effort: string;
+  tasks: number;
+  succeeded: number;
+  successRate: number;
+  tokensPerRun: number | null;
+  llmCallsPerRun: number | null;
+  costPerRunUsd: number | null;
+  p50LatencyMs: number | null;
+  p95LatencyMs: number | null;
+  byCategory: Record<string, { tasks: number; succeeded: number }>;
+  failureKinds: Record<string, number>;
+}
+
+export function summarize(records: TaskRecord[]): Summary {
+  const first = records[0];
+  const byCategory: Summary["byCategory"] = {};
+  const failureKinds: Record<string, number> = {};
+  for (const r of records) {
+    const c = byCategory[r.category] ?? { tasks: 0, succeeded: 0 };
+    byCategory[r.category] = c;
+    c.tasks++;
+    if (r.success) c.succeeded++;
+    else {
+      const kind = r.failure?.kind ?? "wrong_answer";
+      failureKinds[kind] = (failureKinds[kind] ?? 0) + 1;
+    }
+  }
+  const costs = records.map((r) => r.costUsd);
+  const succeeded = records.filter((r) => r.success).length;
+  return {
+    runId: first?.runId ?? "",
+    config: first?.config ?? "",
+    model: first?.model ?? "",
+    effort: first?.effort ?? "",
+    tasks: records.length,
+    succeeded,
+    successRate: records.length ? succeeded / records.length : 0,
+    tokensPerRun: mean(records.map((r) => r.tokens.total)),
+    llmCallsPerRun: mean(records.map((r) => r.llmCalls.length)),
+    costPerRunUsd: costs.some((c) => c === null) ? null : mean(costs as number[]),
+    p50LatencyMs: percentile(
+      records.map((r) => r.wallMs),
+      50,
+    ),
+    p95LatencyMs: percentile(
+      records.map((r) => r.wallMs),
+      95,
+    ),
+    byCategory,
+    failureKinds,
+  };
+}

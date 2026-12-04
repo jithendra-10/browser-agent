@@ -1,0 +1,173 @@
+import { randomBytes } from "node:crypto";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ClientLLM } from "@browserbasehq/stagehand";
+import { runAgent } from "../agent/baseline.js";
+import { anthropicClientLLM, type Effort, UsageMeter } from "../agent/llm.js";
+import type { Approver } from "../agent/policy.js";
+import { withRedaction } from "../agent/redacting-llm.js";
+import { runVariables } from "../agent/variables.js";
+import type { Catalog } from "../store/catalog.js";
+import { startStore } from "../store/server.js";
+import type { Order } from "../store/state.js";
+import type { Task } from "../tasks/types.js";
+import { type Summary, summarize, type TaskRecord } from "./metrics.js";
+import { renderReport } from "./report.js";
+
+export const CONFIGS = ["baseline"] as const;
+export type ConfigName = (typeof CONFIGS)[number];
+
+export interface EvalOptions {
+  config: ConfigName;
+  catalog: Catalog;
+  tasks: Task[];
+  model: string;
+  effort: Effort;
+  maxTokens: number;
+  fallbacks: boolean;
+  concurrency: number;
+  approver: Approver;
+  headless: boolean;
+  /** Root for runs/ and reports/. Null writes nothing (tests). */
+  outDir: string | null;
+  /** Replaces the Anthropic-backed model, for offline tests. */
+  llmFactory?: (meter: UsageMeter) => ClientLLM;
+  runId?: string;
+  log?: (line: string) => void;
+}
+
+export interface EvalResult {
+  summary: Summary;
+  records: TaskRecord[];
+  runFile?: string;
+  reportFile?: string;
+}
+
+function newRunId(config: string): string {
+  const stamp = new Date()
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.\d+Z$/, "Z");
+  return `${stamp}-${config}-${randomBytes(2).toString("hex")}`;
+}
+
+async function ordersFor(storeUrl: string, adminToken: string, email: string): Promise<Order[]> {
+  const res = await fetch(`${storeUrl}/__admin/orders?email=${encodeURIComponent(email)}`, {
+    headers: { "x-admin-token": adminToken },
+  });
+  if (!res.ok) throw new Error(`admin API returned ${res.status}`);
+  return ((await res.json()) as { orders: Order[] }).orders;
+}
+
+async function pool<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(size, items.length)) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i] as T);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+export async function runEval(opts: EvalOptions): Promise<EvalResult> {
+  const runId = opts.runId ?? newRunId(opts.config);
+  const log = opts.log ?? (() => undefined);
+  // A fresh store per run: in-memory state, random admin token the agent never sees.
+  const adminToken = randomBytes(16).toString("hex");
+  const store = await startStore({ catalog: opts.catalog, adminToken });
+
+  let runFile: string | undefined;
+  if (opts.outDir) {
+    mkdirSync(join(opts.outDir, "runs"), { recursive: true });
+    runFile = join(opts.outDir, "runs", `${runId}.jsonl`);
+    writeFileSync(runFile, "");
+  }
+
+  try {
+    const records = await pool(opts.tasks, opts.concurrency, async (task) => {
+      const startedAt = new Date().toISOString();
+      const meter = new UsageMeter();
+      const email = `${runId}-${task.id}@example.test`.toLowerCase();
+      const variables = runVariables(email);
+      const model =
+        opts.llmFactory?.(meter) ??
+        anthropicClientLLM({
+          model: opts.model,
+          effort: opts.effort,
+          maxTokens: opts.maxTokens,
+          fallbacks: opts.fallbacks,
+          meter,
+        });
+      // Every request passes through the redaction boundary, whatever model is behind it.
+      const llm = withRedaction(model, variables);
+      const run = await runAgent(task, {
+        storeUrl: store.url,
+        llm,
+        meter,
+        approver: opts.approver,
+        variables,
+        headless: opts.headless,
+      });
+      const orders = await ordersFor(store.url, adminToken, email);
+      let problems: string[] = [];
+      if (run.status === "completed") {
+        try {
+          problems = task.check(run.extracted, { catalog: opts.catalog, orders, email }).problems;
+        } catch (err) {
+          problems = [`checker error: ${err instanceof Error ? err.message : String(err)}`];
+        }
+      }
+      const t = meter.totals();
+      const record: TaskRecord = {
+        runId,
+        config: opts.config,
+        taskId: task.id,
+        category: task.category,
+        model: opts.model,
+        effort: opts.effort,
+        success: run.status === "completed" && problems.length === 0,
+        agentStatus: run.status,
+        ...(run.failure ? { failure: run.failure } : {}),
+        problems,
+        extracted: run.extracted,
+        steps: run.steps,
+        llmCalls: meter.calls,
+        tokens: {
+          input: t.input,
+          output: t.output,
+          cacheRead: t.cacheRead,
+          cacheWrite: t.cacheWrite,
+          thinking: t.thinking,
+          total: t.input + t.cacheRead + t.cacheWrite + t.output,
+        },
+        costUsd: t.costUsd,
+        wallMs: run.wallMs,
+        approvals: run.steps.filter((s) => s.approval).length,
+        startedAt,
+      };
+      if (runFile) appendFileSync(runFile, `${JSON.stringify(record)}\n`);
+      const why = record.success
+        ? ""
+        : ` (${run.failure ? `${run.failure.kind}: ${run.failure.message}` : problems.join("; ")})`;
+      log(
+        `${record.success ? "pass" : "FAIL"} ${task.id} ${record.tokens.total} tok ${(run.wallMs / 1000).toFixed(1)}s${why}`,
+      );
+      return record;
+    });
+
+    const summary = summarize(records);
+    let reportFile: string | undefined;
+    if (opts.outDir) {
+      mkdirSync(join(opts.outDir, "reports"), { recursive: true });
+      reportFile = join(opts.outDir, "reports", `${runId}.md`);
+      writeFileSync(reportFile, renderReport(summary, records));
+      writeFileSync(join(opts.outDir, "reports", `${runId}.json`), `${JSON.stringify(summary, null, 2)}\n`);
+    }
+    return { summary, records, ...(runFile ? { runFile } : {}), ...(reportFile ? { reportFile } : {}) };
+  } finally {
+    await store.close();
+  }
+}

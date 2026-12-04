@@ -1,0 +1,196 @@
+{
+  "storeName": "Kettle & Crumb",
+  "currency": "USD",
+  "categories": [
+    { "slug": "kettles", "name": "Kettles" },
+    { "slug": "drippers", "name": "Drippers" },
+    { "slug": "grinders", "name": "Grinders" },
+    { "slug": "accessories", "name": "Accessories" }
+  ],
+  "products": [
+    {
+      "slug": "gooseneck-kettle",
+      "name": "Gooseneck Pour-Over Kettle",
+      "category": "kettles",
+      "priceCents": 4900,
+      "description": "A slim gooseneck spout for a slow, even pour.",
+      "specs": { "Capacity": "1.0 L", "Material": "Stainless steel", "Stovetop": "Gas and induction" },
+      "option": "Color",
+      "variants": [
+        { "id": "steel", "label": "Steel", "stock": 12 },
+        { "id": "matte-black", "label": "Matte Black", "stock": 0 },
+        { "id": "copper", "label": "Copper", "stock": 3 }
+      ],
+      "reviews": [
+        { "author": "Priya", "rating": 5, "text": "Pours exactly where I aim it." },
+        { "author": "Tom", "rating": 4, "text": "Handle gets warm on gas." }
+      ]
+    },
+    {
+      "slug": "electric-kettle",
+      "name": "Precision Electric Kettle",
+      "category": "kettles",
+      "priceCents": 8900,
+      "compareAtCents": 10900,
+      "description": "Holds any temperature from 40 to 100 degrees Celsius.",
+      "specs": { "Capacity": "0.9 L", "Material": "Stainless steel", "Power": "1200 W" },
+      "option": "Color",
+      "variants": [{ "id": "white", "label": "White", "stock": 7 }, { "id": "black", "label": "Black", "stock": 5 }],
+      "reviews": [{ "author": "Sam", "rating": 5, "text": "Hold mode is great for second cups." }]
+    },
+    {
+      "slug": "stovetop-kettle",
+      "name": "Classic Stovetop Kettle",
+      "category": "kettles",
+      "priceCents": 3400,
+      "description": "A whistling kettle that boils a full pot fast.",
+      "specs": { "Capacity": "1.7 L", "Material": "Enamel steel", "Stovetop": "Gas, electric and induction" },
+      "variants": [{ "id": "default", "label": "Default", "stock": 20 }],
+      "reviews": []
+    },
+    {
+      "slug": "ceramic-dripper",
+      "name": "Ceramic Cone Dripper",
+      "category": "drippers",
+      "priceCents": 2600,
+      "description": "A cone dripper that holds heat for an even extraction.",
+      "specs": { "Fits filter": "#2", "Material": "Porcelain" },
+      "option": "Color",
+      "variants": [
+        { "id": "white", "label": "White", "stock": 15 },
+        { "id": "matte-black", "label": "Matte Black", "stock": 0 },
+        { "id": "sage", "label": "Sage", "stock": 4 }
+      ],
+      "reviews": [{ "author": "Lena", "rating": 5, "text": "Simple and it never cracks." }]
+    },
+    {
+      "slug": "glass-dripper",
+      "name": "Glass Flat-Bottom Dripper",
+      "category": "drippers",
+      "priceCents": 3200,
+      "description": "A flat bed for forgiving, sweet cups.",
+      "specs": { "Fits filter": "Wave 185", "Material": "Borosilicate glass" },
+      "variants": [{ "id": "default", "label": "Default", "stock": 9 }],
+      "reviews": []
+    },
+    {
+      "slug": "paper-filters",
+      "name": "Paper Filters (100 pack)",
+      "category": "drippers",
+      "priceCents": 800,
+      "description": "Unbleached paper filters.",
+      "specs": { "Count": "100" },
+      "option": "Size",
+      "variants": [{ "id": "size-2", "label": "#2", "stock": 40 }, { "id": "size-4", "label": "#4", "stock": 0 }],
+      "reviews": []
+    },
+    {
+      "slug": "hand-grinder",
+      "name": "Hand Burr Grinder",
+      "category": "grinders",
+      "priceCents": 7500,
+      "description": "Steel conical burrs with 30 click settings.",
+      "specs": { "Burrs": "38 mm conical steel", "Capacity": "25 g" },
+      "variants": [{ "id": "default", "label": "Default", "stock": 6 }],
+      "reviews": [{ "author": "Jo", "rating": 4, "text": "Takes a minute per cup, worth it." }]
+    },
+    {
+      "slug": "electric-grinder",
+      "name": "Electric Burr Grinder",
+      "category": "grinders",
+      "priceCents": 15900,
+      "compareAtCents": 18900,
+      "description": "Flat burrs and 40 grind settings, espresso to cold brew.",
+      "specs": { "Burrs": "54 mm flat steel", "Capacity": "250 g" },
+      "option": "Color",
+      "variants": [{ "id": "silver", "label": "Silver", "stock": 2 }, { "id": "black", "label": "Black", "stock": 11 }],
+      "reviews": []
+    },
+    {
+      "slug": "blade-grinder",
+      "name": "Compact Blade Grinder",
+      "category": "grinders",
+      "priceCents": 2900,
+      "description": "A small blade grinder for spices or coffee.",
+      "specs": { "Capacity": "70 g" },
+      "variants": [{ "id": "default", "label": "Default", "stock": 25 }],
+      "reviews": []
+    },
+    {
+      "slug": "linen-apron",
+      "name": "Linen Barista Apron",
+      "category": "accessories",
+      "priceCents": 3800,
+      "description": "Washed linen with a leather neck strap.",
+      "specs": { "Material": "100% linen" },
+      "option": "Size",
+      "variants": [
+        { "id": "s", "label": "S", "stock": 4 },
+        { "id": "m", "label": "M", "stock": 0 },
+        { "id": "l", "label": "L", "stock": 7 },
+        { "id": "xl", "label": "XL", "stock": 2 }
+      ],
+      "reviews": []
+    },
+    {
+      "slug": "digital-scale",
+      "name": "Digital Coffee Scale",
+      "category": "accessories",
+      "priceCents": 4200,
+      "description": "Weighs to 0.1 g with a built-in timer.",
+      "specs": { "Max weight": "2 kg", "Precision": "0.1 g" },
+      "variants": [{ "id": "default", "label": "Default", "stock": 13 }],
+      "reviews": []
+    },
+    {
+      "slug": "mug-set",
+      "name": "Stoneware Mug Set (2)",
+      "category": "accessories",
+      "priceCents": 3600,
+      "description": "Two hand-glazed 300 ml mugs.",
+      "specs": { "Volume": "300 ml each" },
+      "option": "Color",
+      "variants": [{ "id": "oat", "label": "Oat", "stock": 8 }, { "id": "slate", "label": "Slate", "stock": 6 }],
+      "reviews": []
+    }
+  ],
+  "promos": [
+    {
+      "code": "WELCOME10",
+      "kind": "percent",
+      "value": 10,
+      "minSubtotalCents": 0,
+      "active": true,
+      "label": "10% off your order"
+    },
+    {
+      "code": "BREW5",
+      "kind": "fixed",
+      "value": 500,
+      "minSubtotalCents": 4000,
+      "active": true,
+      "label": "$5 off orders of $40 or more"
+    },
+    {
+      "code": "FREESHIP",
+      "kind": "free_shipping",
+      "value": 0,
+      "minSubtotalCents": 5000,
+      "active": true,
+      "label": "Free standard shipping on orders of $50 or more"
+    },
+    {
+      "code": "SUMMER20",
+      "kind": "percent",
+      "value": 20,
+      "minSubtotalCents": 0,
+      "active": false,
+      "label": "20% off (summer sale, ended)"
+    }
+  ],
+  "shipping": [
+    { "id": "standard", "label": "Standard (5-7 days)", "priceCents": 599 },
+    { "id": "express", "label": "Express (1-2 days)", "priceCents": 1499 }
+  ],
+  "banner": "New here? Use code WELCOME10 for 10% off your order."
+}

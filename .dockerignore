@@ -1,0 +1,6 @@
+node_modules
+evals/runs
+.env
+.env.*
+.git
+.scratch

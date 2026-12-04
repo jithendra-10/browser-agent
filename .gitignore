@@ -1,0 +1,23 @@
+# Node
+node_modules/
+dist/
+build/
+.turbo/
+coverage/
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+
+# Agent cache, recordings, run outputs
+cache/
+recordings/
+evals/runs/
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

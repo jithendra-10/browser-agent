@@ -10,13 +10,13 @@ import type { UsageMeter } from "../../src/agent/llm.js";
 
 type Req = Parameters<ClientLLM["generate"]>[0];
 
-interface Node {
+export interface Node {
   id: string;
   role: string;
   name: string;
 }
 
-function parseTree(text: string): Node[] {
+export function parseTree(text: string): Node[] {
   const nodes: Node[] = [];
   for (const line of text.split("\n")) {
     const m = /^\s*\[(\d+-\d+)\] ([^:]+?)(?::\s(.*))?$/.exec(line);
@@ -289,6 +289,8 @@ export function scriptedLLM(
     failObserve?: boolean;
     /** Tried before the built-in rules: a test makes the model choose something else. */
     rules?: Rule[];
+    /** Answers first when it returns something: what an observe or extract request gets instead. */
+    intercept?: (kind: "observe" | "extract", instruction: string, page: string) => Record<string, unknown> | undefined;
   } = {},
 ): ScriptedModel {
   const requests: string[] = [];
@@ -302,11 +304,14 @@ export function scriptedLLM(
       if (name === "Observation") {
         const m = /^instruction: (.*)\nAccessibility Tree: \n([\s\S]*)$/.exec(text);
         if (!m) throw new Error("unexpected observe prompt");
-        structured = opts.failObserve ? { elements: [] } : observeFor(m[1] as string, m[2] as string, opts.rules);
+        structured =
+          opts.intercept?.("observe", m[1] as string, m[2] as string) ??
+          (opts.failObserve ? { elements: [] } : observeFor(m[1] as string, m[2] as string, opts.rules));
       } else if (name === "Extraction") {
         const m = /^Instruction: (.*)\nDOM: ([\s\S]*)$/.exec(text);
         if (!m) throw new Error("unexpected extract prompt");
-        structured = extractFor(m[1] as string, m[2] as string);
+        structured =
+          opts.intercept?.("extract", m[1] as string, m[2] as string) ?? extractFor(m[1] as string, m[2] as string);
       } else if (name === "Metadata") {
         structured = { progress: "done", completed: true };
       } else {

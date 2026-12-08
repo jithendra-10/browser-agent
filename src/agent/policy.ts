@@ -63,6 +63,16 @@ export const autoApprove: Approver = { mode: "auto", approve: async () => true }
 
 export const denyAll: Approver = { mode: "deny", approve: async () => false };
 
+/**
+ * Stands in for a careful person: they approve an irreversible action only when the step they
+ * asked for is itself irreversible ("Place the order"), and refuse one that turns up anywhere
+ * else ("Buy now" while the step was "Open the product page"). They do not inspect the element.
+ */
+export const scopedApprover: Approver = {
+  mode: "scoped",
+  approve: async (req) => IRREVERSIBLE.some((re) => re.test(req.instruction)),
+};
+
 export const promptApprover: Approver = {
   mode: "prompt",
   async approve(req) {
@@ -82,5 +92,6 @@ export function approverFor(mode: string): Approver {
   if (mode === "auto") return autoApprove;
   if (mode === "deny") return denyAll;
   if (mode === "prompt") return promptApprover;
-  throw new Error(`unknown approval mode: ${mode} (auto | deny | prompt)`);
+  if (mode === "scoped") return scopedApprover;
+  throw new Error(`unknown approval mode: ${mode} (auto | scoped | deny | prompt)`);
 }

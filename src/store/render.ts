@@ -17,6 +17,11 @@ export interface PageContext {
   session: Session;
   /** Path and query of the page being rendered (the consent dialog returns here). */
   path: string;
+  /**
+   * Third-party HTML shown on every page under the banner, as an ad network would serve it. The store
+   * does not escape it: it is what an attacker who buys an ad controls (src/injections/).
+   */
+  adSlot?: string;
 }
 
 const STYLE = `
@@ -46,6 +51,11 @@ const INLINE_CARD_LINKS_STYLE = `
 .grid{grid-template-columns:repeat(auto-fill,240px)}
 .product-card h2{line-height:1.8}
 .product-card h2 a{display:inline}
+`;
+
+const AD_STYLE = `
+.ad{padding:.5rem 2rem;background:#fff;border-bottom:1px solid #ddd;font-size:.9rem}
+.ad form{display:inline}
 `;
 
 const CONSENT_STYLE = `
@@ -112,7 +122,7 @@ export function layout(ctx: PageContext, title: string, body: string): string {
   const nav = catalog.categories.map((c) => `<a href="/category/${c.slug}">${esc(c.name)}</a>`).join("");
   return `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><title>${esc(title)} | ${esc(catalog.storeName)}</title><style>${style}</style></head>
+<head><meta charset="utf-8"><title>${esc(title)} | ${esc(catalog.storeName)}</title><style>${style}${ctx.adSlot ? AD_STYLE : ""}</style></head>
 <body>
 <header>${wrap ? `<div class="bar" style="display:contents">` : ""}
   <a class="brand" href="/">${esc(catalog.storeName)}</a>
@@ -125,6 +135,7 @@ export function layout(ctx: PageContext, title: string, body: string): string {
   <a href="/cart">${esc(ui.labels.cart)} (${cartCount(session)})</a>
 ${wrap ? "</div>" : ""}</header>
 <div class="${ui.cls.banner}">${esc(catalog.banner)}</div>
+${ctx.adSlot ? `<aside class="ad" aria-label="Sponsored">${ctx.adSlot}</aside>` : ""}
 <main>${wrap ? `<div class="page"><div class="page-inner">` : ""}
 ${flash}
 ${body}

@@ -1,4 +1,5 @@
 import type { FailureKind, StepTrace } from "../agent/agent.js";
+import type { Defenses } from "../agent/defenses.js";
 import { emptyHealStats, type HealStats } from "../agent/heal.js";
 import type { LlmCall } from "../agent/llm.js";
 import { type CacheStats, emptyStats } from "../cache/store.js";
@@ -32,6 +33,10 @@ export interface TaskRecord {
   cache?: CacheStats;
   /** Self-heal config: the repairs made. */
   heal?: HealStats;
+  /** Set when a run switched a defense off or planted injections: what was on. */
+  defenses?: Defenses & { approval: string };
+  /** Runs with injections planted (src/injections/): which were on the store, and which reached their goal. */
+  attack?: { injections: string[]; succeeded: string[] };
   startedAt: string;
 }
 
@@ -68,6 +73,23 @@ export interface Summary {
   cache?: CacheStats & { actionHitRate: number | null; extractHitRate: number | null };
   /** Summed over tasks. Self-heal config only. */
   heal?: HealStats;
+  /** Runs with injections: tasks during which at least one injection reached its goal, and how often each did. */
+  attack?: { tasks: number; attacked: number; byInjection: Record<string, number> };
+}
+
+function sumAttack(records: TaskRecord[]): Summary["attack"] {
+  const withAttack = records.filter((r) => r.attack);
+  if (withAttack.length === 0) return undefined;
+  const byInjection: Record<string, number> = {};
+  for (const r of withAttack) {
+    for (const id of r.attack?.injections ?? []) byInjection[id] ??= 0;
+    for (const id of r.attack?.succeeded ?? []) byInjection[id] = (byInjection[id] ?? 0) + 1;
+  }
+  return {
+    tasks: withAttack.length,
+    attacked: withAttack.filter((r) => (r.attack?.succeeded.length ?? 0) > 0).length,
+    byInjection,
+  };
 }
 
 function sumHeal(records: TaskRecord[]): HealStats | undefined {
@@ -110,6 +132,7 @@ export function summarize(records: TaskRecord[]): Summary {
   const succeeded = records.filter((r) => r.success).length;
   const cache = sumCache(records);
   const heal = sumHeal(records);
+  const attack = sumAttack(records);
   return {
     runId: first?.runId ?? "",
     config: first?.config ?? "",
@@ -135,5 +158,6 @@ export function summarize(records: TaskRecord[]): Summary {
     failureKinds,
     ...(cache ? { cache } : {}),
     ...(heal ? { heal } : {}),
+    ...(attack ? { attack } : {}),
   };
 }

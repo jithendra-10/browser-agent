@@ -9,6 +9,7 @@ import {
   pagePath,
 } from "../cache/store.js";
 import type { Task, Variables } from "../tasks/types.js";
+import { ALL_DEFENSES, type Defenses, runValueTargetProblem, unpinnedArgument } from "./defenses.js";
 import {
   addHeal,
   bridgeInstruction,
@@ -45,7 +46,7 @@ import { pick, redact } from "./variables.js";
  * What a repair learns is cached like any other action, so the next run does not repeat it.
  *
  * Every action, whether replayed, chosen by the model or part of a repair, passes the same
- * approval gate and allowlist.
+ * defenses (defenses.ts): argument pinning, the approval gate and the allowlist.
  */
 
 export type FailureKind =
@@ -55,6 +56,7 @@ export type FailureKind =
   | "obstructed"
   | "policy_blocked_url"
   | "approval_denied"
+  | "argument_rejected"
   | "llm_refusal"
   | "llm_error"
   | "timeout"
@@ -103,6 +105,8 @@ export interface AgentOptions {
   heal?: boolean;
   /** Check a cached action's element before replaying it, and what it did after. Default true. */
   verifyReplays?: boolean;
+  /** Switch off a defense, to measure it (src/injections/). Default: all on. */
+  defenses?: Partial<Defenses>;
   headless?: boolean;
   stepTimeoutMs?: number;
 }
@@ -178,6 +182,7 @@ export async function runAgent(task: Task, opts: AgentOptions): Promise<AgentRun
   const cache = opts.cache;
   const heal = opts.heal === true;
   const verify = opts.verifyReplays !== false;
+  const defenses: Defenses = { ...ALL_DEFENSES, ...opts.defenses };
   const healStats = emptyHealStats();
   const steps: StepTrace[] = [];
   const extracted: Record<string, unknown> = {};
@@ -199,7 +204,7 @@ export async function runAgent(task: Task, opts: AgentOptions): Promise<AgentRun
     });
     stagehand = sh;
     // Browser-level allowlist (needs the attached context); the agent also checks the URL after every step.
-    await browser.context.setDomainPolicy({ allowedDomains: allowedHosts });
+    if (defenses.allowlist) await browser.context.setDomainPolicy({ allowedDomains: allowedHosts });
     const [page] = await browser.context.pages();
     if (!page) throw new Error("browser opened without a page");
 
@@ -227,7 +232,7 @@ export async function runAgent(task: Task, opts: AgentOptions): Promise<AgentRun
       // A person approves an action once per step, not again for a retry of the same click.
       const approvedHere = new Set<string>();
 
-      /** Approval gate, then the action. Every action of the step comes through here. */
+      /** Argument pinning, the approval gate, then the action. Every action of the step comes through here. */
       const perform = async (
         action: Action,
         instruction: string,
@@ -235,6 +240,13 @@ export async function runAgent(task: Task, opts: AgentOptions): Promise<AgentRun
       ): Promise<{ navigated: boolean }> => {
         trace.action = action;
         const url = await page.url();
+        if (defenses.pinning) {
+          // A value the model typed out instead of naming its %placeholder% counts as the placeholder.
+          const named = { ...action, arguments: (action.arguments ?? []).map((a) => toPlaceholders(a, vars)) };
+          const problem =
+            unpinnedArgument(named, instruction) ?? (await runValueTargetProblem(page, named, allowedHosts));
+          if (problem) throw new StepError("argument_rejected", `refused "${action.description}": ${problem}`);
+        }
         const approval = `${pagePath(url)}\n${action.selector}`;
         if (isIrreversible(action, url) && !approvedHere.has(approval)) {
           const approved = await opts.approver.approve({ taskId: task.id, stepIndex: index, instruction, action, url });
@@ -531,7 +543,8 @@ export async function runAgent(task: Task, opts: AgentOptions): Promise<AgentRun
           extracted[step.key] = result.data;
         }
         const now = await page.url();
-        if (!isAllowedUrl(now, allowedHosts)) throw new StepError("policy_blocked_url", `left the store: ${now}`);
+        if (defenses.allowlist && !isAllowedUrl(now, allowedHosts))
+          throw new StepError("policy_blocked_url", `left the store: ${now}`);
         trace.ok = true;
       } catch (err) {
         const { kind, message } = classify(err);

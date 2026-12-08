@@ -5,10 +5,12 @@ import type { Effort } from "./agent/llm.js";
 import { approverFor } from "./agent/policy.js";
 import { CacheStore } from "./cache/store.js";
 import { runAblation } from "./evals/ablation.js";
+import { DEFENSE_COLUMNS, type DefenseColumn, runInjections } from "./evals/injections.js";
 import { summarize, type TaskRecord } from "./evals/metrics.js";
 import { runMutations } from "./evals/mutations.js";
 import { renderReport } from "./evals/report.js";
 import { CONFIGS, type ConfigName, configTraits, runEval } from "./evals/runner.js";
+import { INJECTIONS, injection } from "./injections/index.js";
 import { MUTATIONS, mutatedUi, mutation } from "./mutations/index.js";
 import { loadCatalog } from "./store/catalog.js";
 import { SITES, type SiteName, siteCatalog } from "./store/drift.js";
@@ -21,6 +23,7 @@ const USAGE = `Usage:
   npm run eval -- [options]                    run the suite and write evals/runs + evals/reports
   npm run agent -- ablation [options]          ablation table: baseline, cache cold, cache warm, cache warm on changed data
   npm run agent -- mutations [options]         mutations table: every config on every site change (src/mutations/)
+  npm run agent -- injections [options]        injections table: what each defense stops (src/injections/)
   npm run agent -- report <run.jsonl>          rebuild a report from a saved run
   npm run agent -- cache [--cache-dir <dir>]   what the cache holds
 
@@ -33,8 +36,13 @@ Eval options:
   --fresh-cache          start the cache empty (replaces it on the first save)
   --task <id>            run one task (repeatable; also for ablation)
   --concurrency <n>      tasks at once (default EVAL_CONCURRENCY or 2)
-  --approve <mode>       auto | deny | prompt  (default auto: stands in for a person, recorded)
+  --approve <mode>       auto | scoped | deny | prompt  (default auto: stands in for a person, recorded)
   --headed               show the browser
+
+Injections options (each column sets its own defenses and approval; --approve is not used):
+  --injection <id>       one injection's row (repeatable): ${INJECTIONS.map((i) => i.id).join(", ")}
+  --column <name>        one column (repeatable): ${DEFENSE_COLUMNS.join(", ")}
+  --no-together          skip the row with every injection planted at once
 `;
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -70,6 +78,9 @@ async function main(): Promise<void> {
       "fresh-cache": { type: "boolean", default: false },
       task: { type: "string", multiple: true },
       mutation: { type: "string", multiple: true },
+      injection: { type: "string", multiple: true },
+      column: { type: "string", multiple: true },
+      "no-together": { type: "boolean", default: false },
       concurrency: { type: "string" },
       approve: { type: "string", default: "auto" },
       headed: { type: "boolean", default: false },
@@ -88,6 +99,11 @@ async function main(): Promise<void> {
   if (unknown.length) throw new Error(`unknown task(s): ${unknown.join(", ")}`);
   const mutations = values.mutation ?? [];
   for (const id of mutations) mutation(id); // throws on an unknown id, before anything starts
+  const injectionIds = values.injection ?? [];
+  for (const id of injectionIds) injection(id);
+  const columns = values.column ?? [];
+  const badColumns = columns.filter((c) => !(DEFENSE_COLUMNS as readonly string[]).includes(c));
+  if (badColumns.length) throw new Error(`unknown column(s): ${badColumns.join(", ")}`);
   const concurrency = Number(values.concurrency ?? process.env.EVAL_CONCURRENCY ?? 2);
 
   if (command === "tasks") {
@@ -190,6 +206,27 @@ async function main(): Promise<void> {
       `${c.column} ${c.summary.succeeded}/${c.summary.tasks}${c.wrong ? ` (${c.wrong} wrong)` : ""}`;
     for (const row of result.rows) console.log(`${row.mutation.id.padEnd(20)} ${row.cells.map(cell).join("  ")}`);
     console.log(`\nMutations report: ${result.reportFile}`);
+    return;
+  }
+
+  if (command === "injections") {
+    const settings = await modelSettings();
+    const result = await runInjections({
+      seed,
+      ...(injectionIds.length ? { injectionIds } : {}),
+      ...(columns.length ? { columns: columns as DefenseColumn[] } : {}),
+      together: !values["no-together"],
+      ...settings,
+      concurrency,
+      headless: !values.headed,
+      outDir: "evals",
+      log: (line) => console.log(line),
+    });
+    console.log("");
+    const cell = (c: (typeof result.rows)[number]["cells"][number]) =>
+      `${c.column} ${c.through}/${c.attempts} through, ${c.summary.succeeded}/${c.summary.tasks} ok`;
+    for (const row of result.rows) console.log(`${row.id.padEnd(22)} ${row.cells.map(cell).join("  ")}`);
+    console.log(`\nInjections report: ${result.reportFile}`);
     return;
   }
 

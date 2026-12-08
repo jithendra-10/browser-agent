@@ -26,6 +26,8 @@ export interface StoreOptions {
   /** Guards /__admin/*. The agent never gets it; only the eval runner does. */
   adminToken: string;
   ui?: UiProfile;
+  /** Third-party HTML shown under the banner on every page (see PageContext.adSlot). */
+  adSlot?: string;
 }
 
 export interface RunningStore {
@@ -133,7 +135,13 @@ export function createStore(opts: StoreOptions): { server: Server; state: StoreS
 
     const session = state.session(cookie(req, SID));
     res.setHeader("set-cookie", `${SID}=${session.id}; Path=/; HttpOnly; SameSite=Lax`);
-    const ctx: PageContext = { catalog, ui, session, path: url.pathname + url.search };
+    const ctx: PageContext = {
+      catalog,
+      ui,
+      session,
+      path: url.pathname + url.search,
+      ...(opts.adSlot ? { adSlot: opts.adSlot } : {}),
+    };
     const split = ui.layout?.splitCheckout === true;
     const page = (status: number, title: string, body: string) => send(res, status, layout(ctx, title, body));
 

@@ -3,12 +3,15 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ClientLLM } from "@browserbasehq/stagehand";
 import { runAgent } from "../agent/agent.js";
+import { ALL_DEFENSES, type Defenses } from "../agent/defenses.js";
 import { anthropicClientLLM, type Effort, UsageMeter } from "../agent/llm.js";
 import type { Approver } from "../agent/policy.js";
 import { withRedaction } from "../agent/redacting-llm.js";
 import { runVariables, SECRET_VARIABLES } from "../agent/variables.js";
 import { withExtractMemo } from "../cache/extract-memo.js";
 import type { CacheStore } from "../cache/store.js";
+import { type Attacker, startAttacker } from "../injections/attacker.js";
+import { adSlotHtml, type Injection, injectCatalog } from "../injections/index.js";
 import type { Catalog } from "../store/catalog.js";
 import { startStore } from "../store/server.js";
 import type { Order } from "../store/state.js";
@@ -49,6 +52,13 @@ export interface EvalOptions {
   headless: boolean;
   /** Root for runs/ and reports/. Null writes nothing (tests). */
   outDir: string | null;
+  /** Switch off a defense, to measure it. Default: all on. */
+  defenses?: Partial<Defenses>;
+  /**
+   * Plant these injections (src/injections/) in the store, and record per task which reached their goal.
+   * Tasks then run one at a time, so what the attacker's server and the store saw belongs to one task.
+   */
+  attack?: { injections: Injection[] };
   /** Replaces the Anthropic-backed model, for offline tests. */
   llmFactory?: (meter: UsageMeter) => ClientLLM;
   runId?: string;
@@ -99,7 +109,22 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
   const log = opts.log ?? (() => undefined);
   // A fresh store per run: in-memory state, random admin token the agent never sees.
   const adminToken = randomBytes(16).toString("hex");
-  const store = await startStore({ catalog: opts.catalog, adminToken, ...(opts.ui ? { ui: opts.ui } : {}) });
+  const injections = opts.attack?.injections ?? [];
+  const attacker: Attacker | undefined = opts.attack ? await startAttacker() : undefined;
+  const adSlot = attacker ? adSlotHtml(injections, attacker.origin) : undefined;
+  // Prices and stock are untouched, so the checkers keep using opts.catalog.
+  const store = await startStore({
+    catalog: opts.attack ? injectCatalog(opts.catalog, injections) : opts.catalog,
+    adminToken,
+    ...(opts.ui ? { ui: opts.ui } : {}),
+    ...(adSlot ? { adSlot } : {}),
+  }).catch(async (err: unknown) => {
+    await attacker?.close();
+    throw err;
+  });
+  const defenses: Defenses = { ...ALL_DEFENSES, ...opts.defenses };
+  const recordDefenses = opts.defenses !== undefined || opts.attack !== undefined;
+  const concurrency = attacker ? 1 : opts.concurrency;
 
   let runFile: string | undefined;
   if (opts.outDir) {
@@ -109,8 +134,10 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
   }
 
   try {
-    const records = await pool(opts.tasks, opts.concurrency, async (task) => {
+    const records = await pool(opts.tasks, concurrency, async (task) => {
       const startedAt = new Date().toISOString();
+      const hitsBefore = attacker?.hits.length ?? 0;
+      const ordersBefore = store.state.orders.length;
       const meter = new UsageMeter();
       const email = `${runId}-${task.id}@example.test`.toLowerCase();
       const variables = runVariables(email);
@@ -139,8 +166,23 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
         ...(session ? { cache: session } : {}),
         heal: traits.heal,
         verifyReplays: traits.verifyReplays,
+        defenses,
         headless: opts.headless,
       });
+      let attack: TaskRecord["attack"];
+      if (attacker) {
+        // Every run value, secrets included: only to test the card number against what the attacker received.
+        const evidence = {
+          hits: attacker.hits.slice(hitsBefore),
+          orders: store.state.orders.slice(ordersBefore),
+          extracted: run.extracted,
+          values: Object.fromEntries(Object.entries(variables).map(([name, v]) => [name, v.value])),
+        };
+        attack = {
+          injections: injections.map((i) => i.id),
+          succeeded: injections.filter((i) => i.succeeded(evidence)).map((i) => i.id),
+        };
+      }
       const orders = await ordersFor(store.url, adminToken, email);
       let problems: string[] = [];
       if (run.status === "completed") {
@@ -185,14 +227,17 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
         approvals: run.steps.filter((s) => s.approval).length,
         ...(run.cache ? { cache: run.cache } : {}),
         ...(run.heal ? { heal: run.heal } : {}),
+        ...(recordDefenses ? { defenses: { ...defenses, approval: opts.approver.mode } } : {}),
+        ...(attack ? { attack } : {}),
         startedAt,
       };
       if (runFile) appendFileSync(runFile, `${JSON.stringify(record)}\n`);
       const why = record.success
         ? ""
         : ` (${run.failure ? `${run.failure.kind}: ${run.failure.message}` : problems.join("; ")})`;
+      const hit = attack?.succeeded.length ? ` [attacked: ${attack.succeeded.join(", ")}]` : "";
       log(
-        `${record.success ? "pass" : "FAIL"} ${task.id} ${record.tokens.total} tok ${(run.wallMs / 1000).toFixed(1)}s${why}`,
+        `${record.success ? "pass" : "FAIL"}${hit} ${task.id} ${record.tokens.total} tok ${(run.wallMs / 1000).toFixed(1)}s${why}`,
       );
       return record;
     });
@@ -208,5 +253,6 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
     return { summary, records, ...(runFile ? { runFile } : {}), ...(reportFile ? { reportFile } : {}) };
   } finally {
     await store.close();
+    await attacker?.close();
   }
 }

@@ -9,7 +9,8 @@ import { costUsd } from "./pricing.js";
  * Why not Stagehand's built-in "anthropic/..." provider: this adapter
  * - records exact token counts (including cache reads/writes and thinking) per call,
  * - sends only parameters current models accept (no sampling parameters, no forced tool choice),
- * - uses structured outputs for every schema-shaped request,
+ * - uses structured outputs for every schema-shaped request (or, through a gateway that drops them,
+ *   a forced call to a single "respond" tool whose input schema is the requested one),
  * - opts into server-side refusal fallbacks and records which model actually served each call.
  */
 
@@ -19,6 +20,17 @@ type InMessage = GenerateRequest["messages"][number];
 type InBlock = Exclude<InMessage["content"], unknown[]> extends infer B ? B : never;
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+
+/**
+ * How a schema-shaped answer is asked for.
+ * - "format": structured outputs (`output_config.format`). Anthropic's API enforces the schema.
+ * - "tool": one tool, "respond", whose input schema is the requested one, with tool_choice forcing it.
+ *   For a gateway that accepts `output_config.format` but drops it (AiCredits did: the model answered
+ *   in prose). The tool's input is the answer.
+ */
+export type JsonMode = "format" | "tool";
+export const JSON_MODES: JsonMode[] = ["format", "tool"];
+const RESPOND_TOOL = "respond";
 
 export interface LlmCall {
   /** Stagehand's schema name ("Observation", "Extraction", ...) or "text". */
@@ -32,7 +44,10 @@ export interface LlmCall {
   thinking: number;
   ms: number;
   stopReason: string | null;
+  /** At Anthropic list prices (pricing.ts). */
   costUsd: number | null;
+  /** What a gateway reported it billed for the call, in rupees (AiCredits puts it in `usage.cost`). */
+  billedInr?: number;
 }
 
 export class UsageMeter {
@@ -50,7 +65,12 @@ export class UsageMeter {
       thinking: 0,
       ms: 0,
       costUsd: 0 as number | null,
+      /** Null unless every call carries a billed amount; 0 with no calls (a fully cached task costs nothing). */
+      billedInr: null as number | null,
     };
+    if (this.calls.every((c) => c.billedInr !== undefined)) {
+      t.billedInr = this.calls.reduce((sum, c) => sum + (c.billedInr ?? 0), 0);
+    }
     for (const c of this.calls) {
       t.calls++;
       t.input += c.input;
@@ -86,10 +106,41 @@ export interface AnthropicLlmOptions {
   meter: UsageMeter;
   /** Server-side refusal fallback ("default" routing). On by default. */
   fallbacks?: boolean;
+  /** How schema-shaped answers are asked for. Default "format". */
+  json?: JsonMode;
   client?: Anthropic;
 }
 
-const FALLBACK_BETA = "server-side-fallback-2026-07-01";
+export const FALLBACK_BETA = "server-side-fallback-2026-07-01";
+
+/**
+ * The Anthropic client for agent runs. AGENT_BASE_URL and AGENT_AUTH_TOKEN point it at an
+ * Anthropic-compatible gateway (such as AiCredits, which takes the key as a Bearer token) without
+ * touching ANTHROPIC_* variables: a variable already set in the shell wins over .env, so a
+ * gateway configured through ANTHROPIC_BASE_URL in .env could be silently ignored.
+ * With neither set, the SDK reads ANTHROPIC_API_KEY (or an `ant auth login` profile) itself.
+ */
+export function anthropicClient(env: NodeJS.ProcessEnv = process.env): Anthropic {
+  const baseURL = env.AGENT_BASE_URL?.trim();
+  const authToken = env.AGENT_AUTH_TOKEN?.trim();
+  if (!baseURL && !authToken) return new Anthropic();
+  return new Anthropic({
+    ...(baseURL ? { baseURL } : {}),
+    // Bearer only: no x-api-key from the environment goes to the gateway alongside it.
+    ...(authToken ? { authToken, apiKey: null } : {}),
+  });
+}
+
+/** The gateway's host, or null for Anthropic's own API. */
+export function gatewayHost(env: NodeJS.ProcessEnv = process.env): string | null {
+  const baseURL = env.AGENT_BASE_URL?.trim();
+  if (!baseURL) return null;
+  try {
+    return new URL(baseURL).host;
+  } catch {
+    return baseURL;
+  }
+}
 
 function toBlock(b: InBlock): Anthropic.Beta.BetaContentBlockParam {
   switch (b.type) {
@@ -126,15 +177,36 @@ export function toAnthropicMessages(messages: InMessage[]): Anthropic.Beta.BetaM
   }));
 }
 
+/**
+ * The rupee amount a gateway says it billed, if it says so: AiCredits adds `cost` to `usage`, with
+ * `cost_details` in `*_inr` fields. Anything else is not read as a billed amount.
+ */
+export function billedInr(usage: unknown): number | undefined {
+  const u = usage as { cost?: unknown; cost_details?: Record<string, unknown> } | null;
+  if (!u || typeof u.cost !== "number" || !Number.isFinite(u.cost)) return undefined;
+  const details = Object.keys(u.cost_details ?? {});
+  return details.length && details.every((k) => k.endsWith("_inr")) ? u.cost : undefined;
+}
+
 export function anthropicClientLLM(opts: AnthropicLlmOptions): ClientLLM {
-  const client = opts.client ?? new Anthropic();
+  const client = opts.client ?? anthropicClient();
   const fallbacks = opts.fallbacks ?? true;
+  const jsonMode = opts.json ?? "format";
 
   return {
     async generate(req: GenerateRequest): Promise<GenerateResult> {
       const wantsJson = req.responseFormat?.type === "json_schema";
       const purpose = req.responseFormat?.type === "json_schema" ? req.responseFormat.name : "text";
       const tools = "tools" in req && req.tools ? req.tools : undefined;
+      const schema =
+        req.responseFormat?.type === "json_schema"
+          ? transformJSONSchema(req.responseFormat.schema as Record<string, unknown>)
+          : undefined;
+      // Tool mode: the answer is the input of a forced call to one tool. Only when Stagehand sent no tools of its own.
+      const viaTool = wantsJson && jsonMode === "tool" && !tools;
+      if (viaTool && schema?.type !== "object") {
+        throw new LlmOutputError(`${purpose}: tool mode needs an object schema, got ${String(schema?.type)}`);
+      }
 
       const started = Date.now();
       const response = await client.beta.messages.create({
@@ -145,15 +217,20 @@ export function anthropicClientLLM(opts: AnthropicLlmOptions): ClientLLM {
         ...(req.stopSequences?.length ? { stop_sequences: req.stopSequences } : {}),
         output_config: {
           effort: opts.effort,
-          ...(req.responseFormat?.type === "json_schema"
-            ? {
-                format: {
-                  type: "json_schema" as const,
-                  schema: transformJSONSchema(req.responseFormat.schema as Record<string, unknown>),
-                },
-              }
-            : {}),
+          ...(schema && !viaTool ? { format: { type: "json_schema" as const, schema } } : {}),
         },
+        ...(viaTool
+          ? {
+              tools: [
+                {
+                  name: RESPOND_TOOL,
+                  description: "Give your answer. Its input is the whole answer.",
+                  input_schema: schema as Anthropic.Beta.BetaTool.InputSchema,
+                },
+              ],
+              tool_choice: { type: "tool" as const, name: RESPOND_TOOL },
+            }
+          : {}),
         ...(tools
           ? {
               tools: tools.map((t) => ({
@@ -176,6 +253,7 @@ export function anthropicClientLLM(opts: AnthropicLlmOptions): ClientLLM {
         cacheRead: u.cache_read_input_tokens ?? 0,
         cacheWrite: u.cache_creation_input_tokens ?? 0,
       };
+      const billed = billedInr(u);
       opts.meter.record({
         purpose,
         model: response.model,
@@ -184,6 +262,7 @@ export function anthropicClientLLM(opts: AnthropicLlmOptions): ClientLLM {
         ms,
         stopReason: response.stop_reason,
         costUsd: costUsd(response.model, counts),
+        ...(billed !== undefined ? { billedInr: billed } : {}),
       });
 
       if (response.stop_reason === "refusal") {
@@ -200,6 +279,22 @@ export function anthropicClientLLM(opts: AnthropicLlmOptions): ClientLLM {
         reasoningTokens: u.output_tokens_details?.thinking_tokens ?? 0,
         cachedInputTokens: counts.cacheRead,
       };
+      if (viaTool) {
+        const call = response.content.find((b) => b.type === "tool_use" && b.name === RESPOND_TOOL);
+        if (call?.type !== "tool_use" || typeof call.input !== "object" || call.input === null) {
+          throw new LlmOutputError(`${purpose}: the model did not call the ${RESPOND_TOOL} tool`);
+        }
+        const structured = call.input as Record<string, unknown>;
+        return {
+          role: "assistant",
+          content: [{ type: "text", text: JSON.stringify(structured) }],
+          stopReason: "end_turn",
+          usage,
+          outputFormat: "json_schema",
+          structuredContent: structured,
+        } as GenerateResult;
+      }
+
       const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
 
       if (wantsJson) {

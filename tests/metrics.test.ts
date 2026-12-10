@@ -26,6 +26,34 @@ function record(over: Partial<TaskRecord>): TaskRecord {
 }
 
 describe("metrics", () => {
+  it("reports what a gateway billed only when every task has it", () => {
+    const call = {
+      purpose: "Observation",
+      model: "m",
+      input: 1,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      thinking: 0,
+      ms: 1,
+      stopReason: "end_turn",
+      costUsd: 0,
+    };
+    const billed = summarize([
+      record({ taskId: "a", llmCalls: [{ ...call, billedInr: 0.25 }], billedInr: 0.25 }),
+      record({ taskId: "b", llmCalls: [{ ...call, billedInr: 0.75 }], billedInr: 0.75 }),
+    ]);
+    expect(billed.billedInr).toEqual({ perRun: 0.5, total: 1 });
+    expect(renderReport(billed, [])).toContain("Billed by the gateway: ₹0.5000 per run, ₹1.0000 in all.");
+    // One call the gateway gave no amount for: no total at all, rather than a short one.
+    const mixed = summarize([
+      record({ taskId: "a", llmCalls: [{ ...call, billedInr: 0.25 }], billedInr: 0.25 }),
+      record({ taskId: "b", llmCalls: [call] }),
+    ]);
+    expect(mixed.billedInr).toBeUndefined();
+    expect(renderReport(mixed, [])).not.toContain("Billed by the gateway");
+  });
+
   it("uses nearest-rank percentiles", () => {
     expect(percentile([], 50)).toBeNull();
     expect(percentile([5], 50)).toBe(5);
@@ -97,5 +125,31 @@ describe("metrics", () => {
     expect(md).toContain("| 2 | 0 | 1 | 0 |");
     expect(md).toContain('| bridged | yes | "button Continue" -> /checkout/address |');
     expect(summarize([record({})]).heal).toBeUndefined();
+  });
+});
+
+describe("billed amounts", () => {
+  it("counts a task with no model calls as billed nothing, in a run that went through a billing gateway", () => {
+    const call = {
+      purpose: "Observation",
+      model: "m",
+      input: 1,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      thinking: 0,
+      ms: 1,
+      stopReason: "end_turn",
+      costUsd: 0,
+    };
+    const s = summarize([
+      record({ taskId: "a", llmCalls: [{ ...call, billedInr: 0.3 }], billedInr: 0.3 }),
+      // Saved before a cached task was given an amount of its own: read as 0 from its (no) calls.
+      record({ taskId: "b", llmCalls: [] }),
+    ]);
+    expect(s.billedInr).toEqual({ perRun: 0.15, total: 0.3 });
+    // No call in the run says what it was billed: not a gateway run, so no amount at all.
+    expect(summarize([record({ taskId: "a", llmCalls: [call] }), record({ taskId: "b" })]).billedInr).toBeUndefined();
+    expect(summarize([record({ taskId: "b" })]).billedInr).toBeUndefined();
   });
 });

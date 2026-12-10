@@ -27,6 +27,8 @@ export interface TaskRecord {
   llmCalls: LlmCall[];
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; thinking: number; total: number };
   costUsd: number | null;
+  /** What the gateway billed, in rupees, when it reports it for every call (src/agent/llm.ts). */
+  billedInr?: number;
   wallMs: number;
   approvals: number;
   /** Configs with a cache: how it served this task. */
@@ -65,6 +67,8 @@ export interface Summary {
   tokensPerRun: number | null;
   llmCallsPerRun: number | null;
   costPerRunUsd: number | null;
+  /** Rupees billed by the gateway per task and in all, when every task has a billed amount. */
+  billedInr?: { perRun: number; total: number };
   p50LatencyMs: number | null;
   p95LatencyMs: number | null;
   byCategory: Record<string, { tasks: number; succeeded: number }>;
@@ -75,6 +79,20 @@ export interface Summary {
   heal?: HealStats;
   /** Runs with injections: tasks during which at least one injection reached its goal, and how often each did. */
   attack?: { tasks: number; attacked: number; byInjection: Record<string, number> };
+}
+
+function billedSummary(records: TaskRecord[]): Pick<Summary, "billedInr"> {
+  // Only a run that went through a billing gateway: some call says what it was billed.
+  const billing = records.some((r) => r.llmCalls.some((c) => c.billedInr !== undefined));
+  // A task with no calls was billed nothing. Runs saved before that rule carry no amount for one, so it is read from the calls.
+  const billed = records.map((r) =>
+    r.billedInr !== undefined || !r.llmCalls.every((c) => c.billedInr !== undefined)
+      ? r.billedInr
+      : r.llmCalls.reduce((sum, c) => sum + (c.billedInr ?? 0), 0),
+  );
+  if (!billing || billed.some((b) => b === undefined)) return {};
+  const total = billed.reduce((sum: number, b) => sum + (b ?? 0), 0);
+  return { billedInr: { perRun: total / records.length, total } };
 }
 
 function sumAttack(records: TaskRecord[]): Summary["attack"] {
@@ -146,6 +164,7 @@ export function summarize(records: TaskRecord[]): Summary {
     tokensPerRun: mean(records.map((r) => r.tokens.total)),
     llmCallsPerRun: mean(records.map((r) => r.llmCalls.length)),
     costPerRunUsd: costs.some((c) => c === null) ? null : mean(costs as number[]),
+    ...billedSummary(records),
     p50LatencyMs: percentile(
       records.map((r) => r.wallMs),
       50,

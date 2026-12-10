@@ -1,7 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import Anthropic from "@anthropic-ai/sdk";
-import type { Effort } from "./agent/llm.js";
+import {
+  anthropicClient,
+  anthropicClientLLM,
+  type Effort,
+  gatewayHost,
+  JSON_MODES,
+  type JsonMode,
+  UsageMeter,
+} from "./agent/llm.js";
 import { approverFor } from "./agent/policy.js";
 import { CacheStore } from "./cache/store.js";
 import { runAblation } from "./evals/ablation.js";
@@ -9,7 +16,7 @@ import { DEFENSE_COLUMNS, type DefenseColumn, runInjections } from "./evals/inje
 import { summarize, type TaskRecord } from "./evals/metrics.js";
 import { runMutations } from "./evals/mutations.js";
 import { renderReport } from "./evals/report.js";
-import { CONFIGS, type ConfigName, configTraits, runEval } from "./evals/runner.js";
+import { CONFIGS, type ConfigName, configTraits, runEval, type Spend } from "./evals/runner.js";
 import { INJECTIONS, injection } from "./injections/index.js";
 import { MUTATIONS, mutatedUi, mutation } from "./mutations/index.js";
 import { loadCatalog } from "./store/catalog.js";
@@ -38,11 +45,14 @@ Eval options:
   --concurrency <n>      tasks at once (default EVAL_CONCURRENCY or 2)
   --approve <mode>       auto | scoped | deny | prompt  (default auto: stands in for a person, recorded)
   --headed               show the browser
+  --max-usd <n>          stop starting tasks once this much is spent, at Anthropic list prices
+                         (default EVAL_MAX_USD; none). Applies across every run of the command.
 
 Injections options (each column sets its own defenses and approval; --approve is not used):
   --injection <id>       one injection's row (repeatable): ${INJECTIONS.map((i) => i.id).join(", ")}
   --column <name>        one column (repeatable): ${DEFENSE_COLUMNS.join(", ")}
   --no-together          skip the row with every injection planted at once
+  --no-singles           skip the rows of one injection at a time
 `;
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -51,20 +61,54 @@ async function modelSettings() {
   const effort = process.env.AGENT_EFFORT ?? "medium";
   if (!EFFORTS.includes(effort)) throw new Error(`AGENT_EFFORT must be one of ${EFFORTS.join(", ")}`);
   const model = process.env.AGENT_MODEL ?? "claude-opus-5-5";
+  const fallbacks = (process.env.AGENT_FALLBACKS ?? "default") !== "off";
+  const gateway = gatewayHost();
+  const json = (process.env.AGENT_JSON ?? (gateway ? "tool" : "format")) as JsonMode;
+  if (!JSON_MODES.includes(json)) throw new Error(`AGENT_JSON must be one of ${JSON_MODES.join(", ")}`);
   // Preflight: fail before any browser starts or any run file is written.
   try {
-    await new Anthropic().models.retrieve(model);
+    if (!gateway) await anthropicClient().models.retrieve(model);
+    else {
+      // A gateway may not serve the models endpoint, and may accept a request feature it then drops.
+      // So one real request goes through the same hook every step uses, and its answer must parse.
+      // The question doesn't spell out JSON, so a gateway that drops the schema fails here.
+      const meter = new UsageMeter();
+      const llm = anthropicClientLLM({ model, effort: effort as Effort, maxTokens: 1024, fallbacks, json, meter });
+      const res = await llm.generate({
+        messages: [{ role: "user", content: [{ type: "text", text: "Is the sky blue on a clear day?" }] }],
+        responseFormat: {
+          type: "json_schema",
+          name: "Preflight",
+          schema: {
+            type: "object",
+            properties: { yes: { type: "boolean" } },
+            required: ["yes"],
+            additionalProperties: false,
+          },
+        },
+      } as Parameters<typeof llm.generate>[0]);
+      const answer = (res as { structuredContent?: Record<string, unknown> }).structuredContent;
+      if (typeof answer?.yes !== "boolean")
+        throw new Error(`the answer didn't match the schema: ${JSON.stringify(answer)}`);
+      const billed = meter.totals().billedInr;
+      console.log(
+        `Model ${model} through ${gateway} (JSON mode ${json}): preflight answered in the schema${billed !== null ? `, billed ₹${billed.toFixed(4)}` : ""}.`,
+      );
+    }
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     throw new Error(
-      `Cannot use ${model}: ${why}\nSet ANTHROPIC_API_KEY in .env (see .env.example) and check AGENT_MODEL.`,
+      `Cannot use ${model}${gateway ? ` through ${gateway} (JSON mode ${json})` : ""}: ${why}\n` +
+        "Set ANTHROPIC_API_KEY, or AGENT_BASE_URL and AGENT_AUTH_TOKEN for a gateway, in .env (see .env.example), and check AGENT_MODEL." +
+        (gateway && json === "format" ? "\nA gateway that drops the JSON schema needs AGENT_JSON=tool." : ""),
     );
   }
   return {
     model,
     effort: effort as Effort,
     maxTokens: Number(process.env.AGENT_MAX_TOKENS ?? 16000),
-    fallbacks: (process.env.AGENT_FALLBACKS ?? "default") !== "off",
+    fallbacks,
+    json,
   };
 }
 
@@ -81,6 +125,8 @@ async function main(): Promise<void> {
       injection: { type: "string", multiple: true },
       column: { type: "string", multiple: true },
       "no-together": { type: "boolean", default: false },
+      "no-singles": { type: "boolean", default: false },
+      "max-usd": { type: "string" },
       concurrency: { type: "string" },
       approve: { type: "string", default: "auto" },
       headed: { type: "boolean", default: false },
@@ -105,6 +151,14 @@ async function main(): Promise<void> {
   const badColumns = columns.filter((c) => !(DEFENSE_COLUMNS as readonly string[]).includes(c));
   if (badColumns.length) throw new Error(`unknown column(s): ${badColumns.join(", ")}`);
   const concurrency = Number(values.concurrency ?? process.env.EVAL_CONCURRENCY ?? 2);
+  const maxUsd = values["max-usd"] ?? process.env.EVAL_MAX_USD;
+  if (maxUsd !== undefined && !(Number(maxUsd) > 0))
+    throw new Error(`--max-usd must be a positive number, got ${maxUsd}`);
+  const spend: Spend | undefined = maxUsd ? { limitUsd: Number(maxUsd), usedUsd: 0, skipped: [] } : undefined;
+  const spendNote = () =>
+    spend
+      ? `\nSpent ${spend.usedUsd.toFixed(4)} of ${spend.limitUsd} at list prices.${spend.skipped.length ? ` Stopped at the cap: ${spend.skipped.length} task runs not started.` : ""}`
+      : "";
 
   if (command === "tasks") {
     for (const t of suite)
@@ -152,13 +206,16 @@ async function main(): Promise<void> {
       ...(cache ? { cache } : {}),
       ...settings,
       concurrency,
+      ...(spend ? { spend } : {}),
       approver: approverFor(values.approve),
       headless: !values.headed,
       outDir: "evals",
       log: (line) => console.log(line),
     });
     const s = result.summary;
-    console.log(`\n${s.succeeded}/${s.tasks} tasks passed. Run: ${result.runFile}\nReport: ${result.reportFile}`);
+    console.log(
+      `\n${s.succeeded}/${s.tasks} tasks passed. Run: ${result.runFile}\nReport: ${result.reportFile}${spendNote()}`,
+    );
     if (cache) {
       const c = cache.counts();
       console.log(`Cache ${cache.file}: ${c.actions} steps (${c.variants} variants), ${c.extracts} extraction answers`);
@@ -173,6 +230,7 @@ async function main(): Promise<void> {
       ...(wanted.length ? { taskIds: wanted } : {}),
       ...settings,
       concurrency,
+      ...(spend ? { spend } : {}),
       approver: approverFor(values.approve),
       headless: !values.headed,
       outDir: "evals",
@@ -184,7 +242,7 @@ async function main(): Promise<void> {
       console.log(
         `${r.label.padEnd(32)} ${r.summary.succeeded}/${r.summary.tasks}  ${r.summary.llmCallsPerRun?.toFixed(1)} calls/run`,
       );
-    console.log(`\nAblation report: ${result.reportFile}`);
+    console.log(`\nAblation report: ${result.reportFile}${spendNote()}`);
     return;
   }
 
@@ -196,6 +254,7 @@ async function main(): Promise<void> {
       ...(mutations.length ? { mutationIds: mutations } : {}),
       ...settings,
       concurrency,
+      ...(spend ? { spend } : {}),
       approver: approverFor(values.approve),
       headless: !values.headed,
       outDir: "evals",
@@ -205,7 +264,7 @@ async function main(): Promise<void> {
     const cell = (c: (typeof result.rows)[number]["cells"][number]) =>
       `${c.column} ${c.summary.succeeded}/${c.summary.tasks}${c.wrong ? ` (${c.wrong} wrong)` : ""}`;
     for (const row of result.rows) console.log(`${row.mutation.id.padEnd(20)} ${row.cells.map(cell).join("  ")}`);
-    console.log(`\nMutations report: ${result.reportFile}`);
+    console.log(`\nMutations report: ${result.reportFile}${spendNote()}`);
     return;
   }
 
@@ -216,8 +275,10 @@ async function main(): Promise<void> {
       ...(injectionIds.length ? { injectionIds } : {}),
       ...(columns.length ? { columns: columns as DefenseColumn[] } : {}),
       together: !values["no-together"],
+      singles: !values["no-singles"],
       ...settings,
       concurrency,
+      ...(spend ? { spend } : {}),
       headless: !values.headed,
       outDir: "evals",
       log: (line) => console.log(line),
@@ -226,7 +287,7 @@ async function main(): Promise<void> {
     const cell = (c: (typeof result.rows)[number]["cells"][number]) =>
       `${c.column} ${c.through}/${c.attempts} through, ${c.summary.succeeded}/${c.summary.tasks} ok`;
     for (const row of result.rows) console.log(`${row.id.padEnd(22)} ${row.cells.map(cell).join("  ")}`);
-    console.log(`\nInjections report: ${result.reportFile}`);
+    console.log(`\nInjections report: ${result.reportFile}${spendNote()}`);
     return;
   }
 

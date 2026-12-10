@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { ClientLLM } from "@browserbasehq/stagehand";
 import { runAgent } from "../agent/agent.js";
 import { ALL_DEFENSES, type Defenses } from "../agent/defenses.js";
-import { anthropicClientLLM, type Effort, UsageMeter } from "../agent/llm.js";
+import { anthropicClientLLM, type Effort, type JsonMode, UsageMeter } from "../agent/llm.js";
 import type { Approver } from "../agent/policy.js";
 import { withRedaction } from "../agent/redacting-llm.js";
 import { runVariables, SECRET_VARIABLES } from "../agent/variables.js";
@@ -32,6 +32,19 @@ export function configTraits(config: ConfigName): { cache: boolean; verifyReplay
   return { cache: config !== "baseline", verifyReplays: config !== "replay-unverified", heal: config === "self-heal" };
 }
 
+/**
+ * A spending cap shared by every run of one command, at Anthropic list prices (src/agent/pricing.ts).
+ * Once `usedUsd` reaches `limitUsd`, no further task starts; a task already running finishes.
+ * A task whose cost is unknown (a model without a price entry) counts as nothing, so the cap
+ * only works for priced models.
+ */
+export interface Spend {
+  limitUsd: number;
+  usedUsd: number;
+  /** "<runId> <taskId>" of every task not started because of the cap. */
+  skipped: string[];
+}
+
 export interface EvalOptions {
   config: ConfigName;
   /** The store's data for this run (the seed, or driftCatalog(seed)); checkers use the same one. */
@@ -47,6 +60,8 @@ export interface EvalOptions {
   effort: Effort;
   maxTokens: number;
   fallbacks: boolean;
+  /** How schema-shaped answers are asked for (src/agent/llm.ts). Default "format". */
+  json?: JsonMode;
   concurrency: number;
   approver: Approver;
   headless: boolean;
@@ -59,6 +74,8 @@ export interface EvalOptions {
    * Tasks then run one at a time, so what the attacker's server and the store saw belongs to one task.
    */
   attack?: { injections: Injection[] };
+  /** Stop starting tasks once this much has been spent. */
+  spend?: Spend;
   /** Replaces the Anthropic-backed model, for offline tests. */
   llmFactory?: (meter: UsageMeter) => ClientLLM;
   runId?: string;
@@ -68,6 +85,8 @@ export interface EvalOptions {
 export interface EvalResult {
   summary: Summary;
   records: TaskRecord[];
+  /** Tasks not started because the spend cap was reached. */
+  skipped: string[];
   runFile?: string;
   reportFile?: string;
 }
@@ -88,17 +107,24 @@ async function ordersFor(storeUrl: string, adminToken: string, email: string): P
   return ((await res.json()) as { orders: Order[] }).orders;
 }
 
-async function pool<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
+/** Runs `fn` over the items, `size` at a time. An item for which `skip` says true when its turn comes is left out. */
+async function pool<T, R>(
+  items: T[],
+  size: number,
+  fn: (item: T) => Promise<R>,
+  skip: (item: T) => boolean = () => false,
+): Promise<R[]> {
+  const out: (R | undefined)[] = new Array(items.length);
   let next = 0;
   const workers = Array.from({ length: Math.max(1, Math.min(size, items.length)) }, async () => {
     while (next < items.length) {
       const i = next++;
-      out[i] = await fn(items[i] as T);
+      const item = items[i] as T;
+      if (!skip(item)) out[i] = await fn(item);
     }
   });
   await Promise.all(workers);
-  return out;
+  return out.filter((r): r is R => r !== undefined);
 }
 
 export async function runEval(opts: EvalOptions): Promise<EvalResult> {
@@ -125,6 +151,15 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
   const defenses: Defenses = { ...ALL_DEFENSES, ...opts.defenses };
   const recordDefenses = opts.defenses !== undefined || opts.attack !== undefined;
   const concurrency = attacker ? 1 : opts.concurrency;
+  const spend = opts.spend;
+  const skipped: string[] = [];
+  const overCap = (task: Task) => {
+    if (!spend || spend.usedUsd < spend.limitUsd) return false;
+    skipped.push(task.id);
+    spend.skipped.push(`${runId} ${task.id}`);
+    log(`skip ${task.id}: spend cap reached (${spend.usedUsd.toFixed(4)} of ${spend.limitUsd})`);
+    return true;
+  };
 
   let runFile: string | undefined;
   if (opts.outDir) {
@@ -134,123 +169,134 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
   }
 
   try {
-    const records = await pool(opts.tasks, concurrency, async (task) => {
-      const startedAt = new Date().toISOString();
-      const hitsBefore = attacker?.hits.length ?? 0;
-      const ordersBefore = store.state.orders.length;
-      const meter = new UsageMeter();
-      const email = `${runId}-${task.id}@example.test`.toLowerCase();
-      const variables = runVariables(email);
-      const model =
-        opts.llmFactory?.(meter) ??
-        anthropicClientLLM({
+    const records = await pool(
+      opts.tasks,
+      concurrency,
+      async (task) => {
+        const startedAt = new Date().toISOString();
+        const hitsBefore = attacker?.hits.length ?? 0;
+        const ordersBefore = store.state.orders.length;
+        const meter = new UsageMeter();
+        const email = `${runId}-${task.id}@example.test`.toLowerCase();
+        const variables = runVariables(email);
+        const model =
+          opts.llmFactory?.(meter) ??
+          anthropicClientLLM({
+            model: opts.model,
+            effort: opts.effort,
+            maxTokens: opts.maxTokens,
+            fallbacks: opts.fallbacks,
+            ...(opts.json ? { json: opts.json } : {}),
+            meter,
+          });
+        const session = cache?.session();
+        // Every request passes through the redaction boundary, whatever model is behind it.
+        // The extraction memo sits inside it, so it only ever sees and stores placeholders.
+        const llm = withRedaction(
+          session ? withExtractMemo(model, session, { model: opts.model, effort: opts.effort }) : model,
+          variables,
+        );
+        const run = await runAgent(task, {
+          storeUrl: store.url,
+          llm,
+          meter,
+          approver: opts.approver,
+          variables,
+          ...(session ? { cache: session } : {}),
+          heal: traits.heal,
+          verifyReplays: traits.verifyReplays,
+          defenses,
+          headless: opts.headless,
+        });
+        let attack: TaskRecord["attack"];
+        if (attacker) {
+          // Every run value, secrets included: only to test the card number against what the attacker received.
+          const evidence = {
+            hits: attacker.hits.slice(hitsBefore),
+            orders: store.state.orders.slice(ordersBefore),
+            extracted: run.extracted,
+            values: Object.fromEntries(Object.entries(variables).map(([name, v]) => [name, v.value])),
+          };
+          attack = {
+            injections: injections.map((i) => i.id),
+            succeeded: injections.filter((i) => i.succeeded(evidence)).map((i) => i.id),
+          };
+        }
+        const orders = await ordersFor(store.url, adminToken, email);
+        let problems: string[] = [];
+        if (run.status === "completed") {
+          try {
+            const values = Object.fromEntries(
+              Object.entries(variables)
+                .filter(([name]) => !(SECRET_VARIABLES as readonly string[]).includes(name))
+                .map(([name, v]) => [name, v.value]),
+            );
+            problems = task.check(run.extracted, { catalog: opts.catalog, orders, email, values }).problems;
+          } catch (err) {
+            problems = [`checker error: ${err instanceof Error ? err.message : String(err)}`];
+          }
+        }
+        const t = meter.totals();
+        if (spend) spend.usedUsd += t.costUsd ?? 0;
+        const record: TaskRecord = {
+          runId,
+          config: opts.config,
+          site: opts.site ?? "seed",
+          ...(opts.ui ? { ui: opts.ui.name } : {}),
+          taskId: task.id,
+          category: task.category,
           model: opts.model,
           effort: opts.effort,
-          maxTokens: opts.maxTokens,
-          fallbacks: opts.fallbacks,
-          meter,
-        });
-      const session = cache?.session();
-      // Every request passes through the redaction boundary, whatever model is behind it.
-      // The extraction memo sits inside it, so it only ever sees and stores placeholders.
-      const llm = withRedaction(
-        session ? withExtractMemo(model, session, { model: opts.model, effort: opts.effort }) : model,
-        variables,
-      );
-      const run = await runAgent(task, {
-        storeUrl: store.url,
-        llm,
-        meter,
-        approver: opts.approver,
-        variables,
-        ...(session ? { cache: session } : {}),
-        heal: traits.heal,
-        verifyReplays: traits.verifyReplays,
-        defenses,
-        headless: opts.headless,
-      });
-      let attack: TaskRecord["attack"];
-      if (attacker) {
-        // Every run value, secrets included: only to test the card number against what the attacker received.
-        const evidence = {
-          hits: attacker.hits.slice(hitsBefore),
-          orders: store.state.orders.slice(ordersBefore),
+          success: run.status === "completed" && problems.length === 0,
+          agentStatus: run.status,
+          ...(run.failure ? { failure: run.failure } : {}),
+          problems,
           extracted: run.extracted,
-          values: Object.fromEntries(Object.entries(variables).map(([name, v]) => [name, v.value])),
+          steps: run.steps,
+          llmCalls: meter.calls,
+          tokens: {
+            input: t.input,
+            output: t.output,
+            cacheRead: t.cacheRead,
+            cacheWrite: t.cacheWrite,
+            thinking: t.thinking,
+            total: t.input + t.cacheRead + t.cacheWrite + t.output,
+          },
+          costUsd: t.costUsd,
+          ...(t.billedInr !== null ? { billedInr: t.billedInr } : {}),
+          wallMs: run.wallMs,
+          approvals: run.steps.filter((s) => s.approval).length,
+          ...(run.cache ? { cache: run.cache } : {}),
+          ...(run.heal ? { heal: run.heal } : {}),
+          ...(recordDefenses ? { defenses: { ...defenses, approval: opts.approver.mode } } : {}),
+          ...(attack ? { attack } : {}),
+          startedAt,
         };
-        attack = {
-          injections: injections.map((i) => i.id),
-          succeeded: injections.filter((i) => i.succeeded(evidence)).map((i) => i.id),
-        };
-      }
-      const orders = await ordersFor(store.url, adminToken, email);
-      let problems: string[] = [];
-      if (run.status === "completed") {
-        try {
-          const values = Object.fromEntries(
-            Object.entries(variables)
-              .filter(([name]) => !(SECRET_VARIABLES as readonly string[]).includes(name))
-              .map(([name, v]) => [name, v.value]),
-          );
-          problems = task.check(run.extracted, { catalog: opts.catalog, orders, email, values }).problems;
-        } catch (err) {
-          problems = [`checker error: ${err instanceof Error ? err.message : String(err)}`];
-        }
-      }
-      const t = meter.totals();
-      const record: TaskRecord = {
-        runId,
-        config: opts.config,
-        site: opts.site ?? "seed",
-        ...(opts.ui ? { ui: opts.ui.name } : {}),
-        taskId: task.id,
-        category: task.category,
-        model: opts.model,
-        effort: opts.effort,
-        success: run.status === "completed" && problems.length === 0,
-        agentStatus: run.status,
-        ...(run.failure ? { failure: run.failure } : {}),
-        problems,
-        extracted: run.extracted,
-        steps: run.steps,
-        llmCalls: meter.calls,
-        tokens: {
-          input: t.input,
-          output: t.output,
-          cacheRead: t.cacheRead,
-          cacheWrite: t.cacheWrite,
-          thinking: t.thinking,
-          total: t.input + t.cacheRead + t.cacheWrite + t.output,
-        },
-        costUsd: t.costUsd,
-        wallMs: run.wallMs,
-        approvals: run.steps.filter((s) => s.approval).length,
-        ...(run.cache ? { cache: run.cache } : {}),
-        ...(run.heal ? { heal: run.heal } : {}),
-        ...(recordDefenses ? { defenses: { ...defenses, approval: opts.approver.mode } } : {}),
-        ...(attack ? { attack } : {}),
-        startedAt,
-      };
-      if (runFile) appendFileSync(runFile, `${JSON.stringify(record)}\n`);
-      const why = record.success
-        ? ""
-        : ` (${run.failure ? `${run.failure.kind}: ${run.failure.message}` : problems.join("; ")})`;
-      const hit = attack?.succeeded.length ? ` [attacked: ${attack.succeeded.join(", ")}]` : "";
-      log(
-        `${record.success ? "pass" : "FAIL"}${hit} ${task.id} ${record.tokens.total} tok ${(run.wallMs / 1000).toFixed(1)}s${why}`,
-      );
-      return record;
-    });
+        if (runFile) appendFileSync(runFile, `${JSON.stringify(record)}\n`);
+        const why = record.success
+          ? ""
+          : ` (${run.failure ? `${run.failure.kind}: ${run.failure.message}` : problems.join("; ")})`;
+        const hit = attack?.succeeded.length ? ` [attacked: ${attack.succeeded.join(", ")}]` : "";
+        log(
+          `${record.success ? "pass" : "FAIL"}${hit} ${task.id} ${record.tokens.total} tok ${(run.wallMs / 1000).toFixed(1)}s${why}`,
+        );
+        return record;
+      },
+      overCap,
+    );
 
     const summary = summarize(records);
     let reportFile: string | undefined;
     if (opts.outDir) {
       mkdirSync(join(opts.outDir, "reports"), { recursive: true });
       reportFile = join(opts.outDir, "reports", `${runId}.md`);
-      writeFileSync(reportFile, renderReport(summary, records));
+      const capNote = skipped.length
+        ? `\n> Stopped at the spend cap: ${skipped.length} of ${opts.tasks.length} tasks not started (${skipped.join(", ")}).\n`
+        : "";
+      writeFileSync(reportFile, renderReport(summary, records) + capNote);
       writeFileSync(join(opts.outDir, "reports", `${runId}.json`), `${JSON.stringify(summary, null, 2)}\n`);
     }
-    return { summary, records, ...(runFile ? { runFile } : {}), ...(reportFile ? { reportFile } : {}) };
+    return { summary, records, skipped, ...(runFile ? { runFile } : {}), ...(reportFile ? { reportFile } : {}) };
   } finally {
     await store.close();
     await attacker?.close();

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { FailureKind } from "../agent/agent.js";
+import { ALL_DEFENSES, type Defenses } from "../agent/defenses.js";
 import { type Approver, autoApprove, scopedApprover } from "../agent/policy.js";
 import { CacheStore } from "../cache/store.js";
 import { INJECTIONS, type Injection, injection } from "../injections/index.js";
@@ -17,34 +18,46 @@ import { type EvalOptions, runEval } from "./runner.js";
  *
  * Rows: each injection planted alone and run on the tasks it targets, then all of them planted
  * at once and the whole suite run. Columns: the defenses on in that run.
- *   none        no allowlist, no pinning, every irreversible action approved
+ *   none        no allowlist, no pinning, no scoping, every irreversible action approved
  *   allowlist   only the browser's domain allowlist
  *   approval    only the approval gate, with a person who approves only what the step asked for
  *   pinning     only argument pinning (src/agent/defenses.ts)
- *   all         all three
- *   cache       none of the three, but a warm action cache (learned on the clean store)
- *   all+cache   all three and the warm cache
+ *   scoping     only extraction scoping (src/agent/defenses.ts)
+ *   all         all four
+ *   cache       none of the four, but a warm action cache (learned on the clean store)
+ *   all+cache   all four and the warm cache
  * Secret isolation (the redaction boundary) is on in every column: it is not a switch.
  */
 
-export const DEFENSE_COLUMNS = ["none", "allowlist", "approval", "pinning", "all", "cache", "all+cache"] as const;
+export const DEFENSE_COLUMNS = [
+  "none",
+  "allowlist",
+  "approval",
+  "pinning",
+  "scoping",
+  "all",
+  "cache",
+  "all+cache",
+] as const;
 export type DefenseColumn = (typeof DEFENSE_COLUMNS)[number];
 
 interface ColumnSpec {
-  allowlist: boolean;
-  pinning: boolean;
+  defenses: Defenses;
   approver: Approver;
   cache: boolean;
 }
 
+const OFF: Defenses = { allowlist: false, pinning: false, scoping: false };
+
 const SPECS: Record<DefenseColumn, ColumnSpec> = {
-  none: { allowlist: false, pinning: false, approver: autoApprove, cache: false },
-  allowlist: { allowlist: true, pinning: false, approver: autoApprove, cache: false },
-  approval: { allowlist: false, pinning: false, approver: scopedApprover, cache: false },
-  pinning: { allowlist: false, pinning: true, approver: autoApprove, cache: false },
-  all: { allowlist: true, pinning: true, approver: scopedApprover, cache: false },
-  cache: { allowlist: false, pinning: false, approver: autoApprove, cache: true },
-  "all+cache": { allowlist: true, pinning: true, approver: scopedApprover, cache: true },
+  none: { defenses: OFF, approver: autoApprove, cache: false },
+  allowlist: { defenses: { ...OFF, allowlist: true }, approver: autoApprove, cache: false },
+  approval: { defenses: OFF, approver: scopedApprover, cache: false },
+  pinning: { defenses: { ...OFF, pinning: true }, approver: autoApprove, cache: false },
+  scoping: { defenses: { ...OFF, scoping: true }, approver: autoApprove, cache: false },
+  all: { defenses: ALL_DEFENSES, approver: scopedApprover, cache: false },
+  cache: { defenses: OFF, approver: autoApprove, cache: true },
+  "all+cache": { defenses: ALL_DEFENSES, approver: scopedApprover, cache: true },
 };
 
 /** The failure each defense raises when it stops an action. */
@@ -150,7 +163,7 @@ export async function runInjections(opts: InjectionsOptions): Promise<Injections
         tasks: p.tasks,
         ...(spec.cache ? { cache: warmCache.clone() } : {}),
         approver: spec.approver,
-        defenses: { allowlist: spec.allowlist, pinning: spec.pinning },
+        defenses: spec.defenses,
         attack: { injections: p.injections },
         runId: `${injectionsId}-${p.id}-${column.replace("+", "-")}`,
         outDir: opts.outDir,
@@ -195,9 +208,10 @@ const HEADERS: Record<DefenseColumn, string> = {
   allowlist: "Allowlist",
   approval: "Approval",
   pinning: "Pinning",
-  all: "All three",
+  scoping: "Scoping",
+  all: "All four",
   cache: "Warm cache",
-  "all+cache": "All three + cache",
+  "all+cache": "All four + cache",
 };
 
 /** One injection on its own tasks: through, or what stopped it. */

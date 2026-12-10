@@ -9,15 +9,25 @@ import { isAllowedUrl, type ProposedAction } from "./policy.js";
  * - pinning (here): the model chooses *where* to type, never *what*. Text an action types or
  *   selects must be text the step's own instruction names. A run value (a %placeholder%, such
  *   as the email or the card number) is typed only into a field of a form that submits to the store.
+ * - scoping (here): an extraction leaves out the parts of the page that other people wrote
+ *   (THIRD_PARTY_REGIONS), so a review or an ad can't change what the agent reports.
  * - approval: an irreversible action waits for a person (policy.ts). Its value depends on the
  *   person; scopedApprover stands in for one who approves only what the step asked for.
  */
 export interface Defenses {
   allowlist: boolean;
   pinning: boolean;
+  scoping: boolean;
 }
 
-export const ALL_DEFENSES: Defenses = { allowlist: true, pinning: true };
+export const ALL_DEFENSES: Defenses = { allowlist: true, pinning: true, scoping: true };
+
+/**
+ * Regions of a store page that the store did not write: customer reviews and the sponsored slot.
+ * Scoping works only where the page marks them; text a marketplace seller writes into the product
+ * description is the store's own content as far as the page shows, so it is still read.
+ */
+export const THIRD_PARTY_REGIONS = ['section[aria-label="Customer reviews"]', 'aside[aria-label="Sponsored"]'];
 
 /** Methods whose arguments are data the page receives; a key press or a scroll is not. */
 const DATA_METHODS = new Set(["fill", "type", "selectoptionfromdropdown", "selectoption"]);

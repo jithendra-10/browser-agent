@@ -141,3 +141,107 @@ describe("pricing", () => {
     expect(costUsd("mystery-model", { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 })).toBeNull();
   });
 });
+
+describe("gateway configuration", () => {
+  it("talks to Anthropic directly unless the project's own variables name a gateway", async () => {
+    const { anthropicClient, gatewayHost } = await import("../src/agent/llm.js");
+    const direct = anthropicClient({ ANTHROPIC_API_KEY: "sk-ant-test" });
+    expect(direct.baseURL).toBe("https://api.anthropic.com");
+    expect(gatewayHost({})).toBeNull();
+
+    // ANTHROPIC_* from the shell would win over .env, so the gateway has variables of its own.
+    const env = {
+      ANTHROPIC_BASE_URL: "https://api.anthropic.com",
+      ANTHROPIC_API_KEY: "sk-ant-should-not-be-sent",
+      AGENT_BASE_URL: "https://api.aicredits.in",
+      AGENT_AUTH_TOKEN: " sk-gateway-test ",
+    };
+    const gw = anthropicClient(env);
+    expect(gw.baseURL).toBe("https://api.aicredits.in");
+    expect(gw.authToken).toBe("sk-gateway-test");
+    expect(gw.apiKey).toBeNull();
+    expect(gatewayHost(env)).toBe("api.aicredits.in");
+  });
+
+  it("prices a model id as a gateway reports it", () => {
+    const counts = { input: 1_000_000, output: 1_000_000, cacheRead: 0, cacheWrite: 0 };
+    const listed = costUsd("claude-haiku-5-5", counts);
+    expect(listed).not.toBeNull();
+    expect(costUsd("claude-haiku-5.5", counts)).toBe(listed);
+    expect(costUsd("anthropic/claude-haiku-5.5", counts)).toBe(listed);
+    expect(costUsd("anthropic/some-unpriced-model", counts)).toBeNull();
+  });
+});
+
+describe("tool mode, for a gateway that drops the JSON schema", () => {
+  const toolAnswer = {
+    stop_reason: "tool_use",
+    content: [{ type: "tool_use", id: "toolu_1", name: "respond", input: { elements: ["1-2", "1-3"] } }],
+  };
+
+  it("asks for the answer as a forced call to one tool whose input schema is the requested one", async () => {
+    const { client, sent } = fakeClient(toolAnswer);
+    const meter = new UsageMeter();
+    const llm = anthropicClientLLM({ model: "m", effort: "low", maxTokens: 1000, meter, client, json: "tool" });
+    const res = (await llm.generate(observeReq)) as unknown as {
+      structuredContent: unknown;
+      content: { text: string }[];
+      stopReason: string;
+    };
+
+    const p = sent[0] as {
+      output_config: Record<string, unknown>;
+      tools: { name: string; input_schema: Record<string, unknown> }[];
+      tool_choice: unknown;
+    };
+    expect(p.output_config).toEqual({ effort: "low" });
+    expect(p.tools.map((t) => t.name)).toEqual(["respond"]);
+    expect(p.tools[0]?.input_schema.additionalProperties).toBe(false);
+    expect(p.tools[0]?.input_schema).not.toHaveProperty("$schema");
+    expect(p.tool_choice).toEqual({ type: "tool", name: "respond" });
+
+    expect(res.structuredContent).toEqual({ elements: ["1-2", "1-3"] });
+    expect(JSON.parse(res.content[0]?.text ?? "")).toEqual({ elements: ["1-2", "1-3"] });
+    expect(res.stopReason).toBe("end_turn");
+  });
+
+  it("fails the call when the model answers without the tool", async () => {
+    const { client } = fakeClient({ content: [{ type: "text", text: "Two elements." }] });
+    const llm = anthropicClientLLM({
+      model: "m",
+      effort: "low",
+      maxTokens: 1000,
+      meter: new UsageMeter(),
+      client,
+      json: "tool",
+    });
+    await expect(llm.generate(observeReq)).rejects.toThrow(LlmOutputError);
+  });
+
+  it("records what the gateway billed in rupees, and only that", async () => {
+    const { billedInr } = await import("../src/agent/llm.js");
+    const gateway = {
+      input_tokens: 18,
+      output_tokens: 36,
+      cost: 0.0021,
+      cost_details: { prompt_cost_inr: 0.0002, completion_cost_inr: 0.0019 },
+    };
+    expect(billedInr(gateway)).toBe(0.0021);
+    expect(billedInr({ input_tokens: 18, output_tokens: 36 })).toBeUndefined();
+    expect(billedInr({ cost: 0.0021, cost_details: { prompt_cost_usd: 0.0002 } })).toBeUndefined();
+    expect(billedInr({ cost: 0.0021 })).toBeUndefined();
+
+    const { client } = fakeClient({
+      ...toolAnswer,
+      usage: { ...gateway, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    });
+    const meter = new UsageMeter();
+    const llm = anthropicClientLLM({ model: "m", effort: "low", maxTokens: 1000, meter, client, json: "tool" });
+    await llm.generate(observeReq);
+    await llm.generate(observeReq);
+    expect(meter.calls[0]?.billedInr).toBe(0.0021);
+    expect(meter.totals().billedInr).toBeCloseTo(0.0042, 10);
+    // A task with no calls was billed nothing.
+    expect(new UsageMeter().totals().billedInr).toBe(0);
+  });
+});

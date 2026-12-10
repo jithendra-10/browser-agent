@@ -1,0 +1,262 @@
+[
+  {
+    "label": "LLM on every step (no cache)",
+    "config": "baseline",
+    "cacheAtStart": "none",
+    "site": "seed",
+    "summary": {
+      "runId": "20261210T163126Z-ablation-f95c-1-baseline-seed",
+      "config": "baseline",
+      "site": "seed",
+      "ui": "default",
+      "model": "anthropic/claude-haiku-5.5",
+      "effort": "medium",
+      "tasks": 10,
+      "succeeded": 7,
+      "successRate": 0.7,
+      "tokensPerRun": 11682.1,
+      "llmCallsPerRun": 5.9,
+      "costPerRunUsd": 0.0013621699999999998,
+      "billedInr": {
+        "perRun": 0.14575346337013775,
+        "total": 1.4575346337013775
+      },
+      "p50LatencyMs": 6248,
+      "p95LatencyMs": 20924,
+      "byCategory": {
+        "price": {
+          "tasks": 2,
+          "succeeded": 2
+        },
+        "stock": {
+          "tasks": 2,
+          "succeeded": 2
+        },
+        "variants": {
+          "tasks": 1,
+          "succeeded": 1
+        },
+        "promo": {
+          "tasks": 2,
+          "succeeded": 1
+        },
+        "compare": {
+          "tasks": 1,
+          "succeeded": 0
+        },
+        "checkout": {
+          "tasks": 2,
+          "succeeded": 1
+        }
+      },
+      "failureKinds": {
+        "argument_rejected": 2,
+        "no_element": 1
+      }
+    },
+    "runFile": "evals\\runs\\20261210T163126Z-ablation-f95c-1-baseline-seed.jsonl"
+  },
+  {
+    "label": "Cache, cold (empty at start)",
+    "config": "cached",
+    "cacheAtStart": "empty",
+    "site": "seed",
+    "summary": {
+      "runId": "20261210T163126Z-ablation-f95c-2-cached-seed",
+      "config": "cached",
+      "site": "seed",
+      "ui": "default",
+      "model": "anthropic/claude-haiku-5.5",
+      "effort": "medium",
+      "tasks": 10,
+      "succeeded": 9,
+      "successRate": 0.9,
+      "tokensPerRun": 12666.1,
+      "llmCallsPerRun": 6.6,
+      "costPerRunUsd": 0.0014806900000000002,
+      "billedInr": {
+        "perRun": 0.15843521416381895,
+        "total": 1.5843521416381894
+      },
+      "p50LatencyMs": 6756,
+      "p95LatencyMs": 22214,
+      "byCategory": {
+        "price": {
+          "tasks": 2,
+          "succeeded": 2
+        },
+        "stock": {
+          "tasks": 2,
+          "succeeded": 2
+        },
+        "variants": {
+          "tasks": 1,
+          "succeeded": 1
+        },
+        "promo": {
+          "tasks": 2,
+          "succeeded": 1
+        },
+        "compare": {
+          "tasks": 1,
+          "succeeded": 1
+        },
+        "checkout": {
+          "tasks": 2,
+          "succeeded": 2
+        }
+      },
+      "failureKinds": {
+        "argument_rejected": 1
+      },
+      "cache": {
+        "actionHits": 15,
+        "actionMisses": 43,
+        "actionStale": 1,
+        "actionReplayFailed": 0,
+        "actionDiverged": 0,
+        "extractHits": 0,
+        "extractMisses": 22,
+        "callsAvoided": 15,
+        "tokensAvoided": 33289,
+        "actionHitRate": 0.2542372881355932,
+        "extractHitRate": 0
+      }
+    },
+    "runFile": "evals\\runs\\20261210T163126Z-ablation-f95c-2-cached-seed.jsonl"
+  },
+  {
+    "label": "Cache, warm, unchanged site",
+    "config": "cached",
+    "cacheAtStart": "warm",
+    "site": "seed",
+    "summary": {
+      "runId": "20261210T163126Z-ablation-f95c-3-cached-seed",
+      "config": "cached",
+      "site": "seed",
+      "ui": "default",
+      "model": "anthropic/claude-haiku-5.5",
+      "effort": "medium",
+      "tasks": 10,
+      "succeeded": 10,
+      "successRate": 1,
+      "tokensPerRun": 1465.6,
+      "llmCallsPerRun": 0.8,
+      "costPerRunUsd": 0.000172,
+      "billedInr": {
+        "perRun": 0.018404160787320004,
+        "total": 0.18404160787320004
+      },
+      "p50LatencyMs": 1460,
+      "p95LatencyMs": 9045,
+      "byCategory": {
+        "price": {
+          "tasks": 2,
+          "succeeded": 2
+        },
+        "stock": {
+          "tasks": 2,
+          "succeeded": 2
+        },
+        "variants": {
+          "tasks": 1,
+          "succeeded": 1
+        },
+        "promo": {
+          "tasks": 2,
+          "succeeded": 2
+        },
+        "compare": {
+          "tasks": 1,
+          "succeeded": 1
+        },
+        "checkout": {
+          "tasks": 2,
+          "succeeded": 2
+        }
+      },
+      "failureKinds": {},
+      "cache": {
+        "actionHits": 55,
+        "actionMisses": 4,
+        "actionStale": 0,
+        "actionReplayFailed": 0,
+        "actionDiverged": 0,
+        "extractHits": 20,
+        "extractMisses": 4,
+        "callsAvoided": 75,
+        "tokensAvoided": 148159,
+        "actionHitRate": 0.9322033898305084,
+        "extractHitRate": 0.8333333333333334
+      }
+    },
+    "runFile": "evals\\runs\\20261210T163126Z-ablation-f95c-3-cached-seed.jsonl"
+  },
+  {
+    "label": "Cache, warm, data changed",
+    "config": "cached",
+    "cacheAtStart": "warm",
+    "site": "drift",
+    "summary": {
+      "runId": "20261210T163126Z-ablation-f95c-4-cached-drift",
+      "config": "cached",
+      "site": "drift",
+      "ui": "default",
+      "model": "anthropic/claude-haiku-5.5",
+      "effort": "medium",
+      "tasks": 10,
+      "succeeded": 10,
+      "successRate": 1,
+      "tokensPerRun": 2905.6,
+      "llmCallsPerRun": 2.1,
+      "costPerRunUsd": 0.00034952000000000003,
+      "billedInr": {
+        "perRun": 0.03739896673479121,
+        "total": 0.3739896673479121
+      },
+      "p50LatencyMs": 3638,
+      "p95LatencyMs": 5443,
+      "byCategory": {
+        "price": {
+          "tasks": 2,
+          "succeeded": 2
+        },
+        "stock": {
+          "tasks": 2,
+          "succeeded": 2
+        },
+        "variants": {
+          "tasks": 1,
+          "succeeded": 1
+        },
+        "promo": {
+          "tasks": 2,
+          "succeeded": 2
+        },
+        "compare": {
+          "tasks": 1,
+          "succeeded": 1
+        },
+        "checkout": {
+          "tasks": 2,
+          "succeeded": 2
+        }
+      },
+      "failureKinds": {},
+      "cache": {
+        "actionHits": 59,
+        "actionMisses": 0,
+        "actionStale": 0,
+        "actionReplayFailed": 0,
+        "actionDiverged": 0,
+        "extractHits": 3,
+        "extractMisses": 21,
+        "callsAvoided": 62,
+        "tokensAvoided": 133720,
+        "actionHitRate": 1,
+        "extractHitRate": 0.125
+      }
+    },
+    "runFile": "evals\\runs\\20261210T163126Z-ablation-f95c-4-cached-drift.jsonl"
+  }
+]

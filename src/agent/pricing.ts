@@ -28,9 +28,17 @@ export interface TokenCounts {
   cacheWrite: number;
 }
 
-/** Cost in USD, or null when the model has no price entry (reported, never guessed). */
+/**
+ * The price-table id for a model id as a gateway may report it: "anthropic/claude-haiku-5.5"
+ * and "claude-haiku-5.5" are both "claude-haiku-5-5".
+ */
+export function priceId(model: string): string {
+  return model.replace(/^anthropic\//, "").replace(/(\d+)\.(\d+)/g, "$1-$2");
+}
+
+/** Cost in USD at Anthropic's list prices, or null when the model has no price entry (reported, never guessed). */
 export function costUsd(model: string, t: TokenCounts): number | null {
-  const p = PRICES[model];
+  const p = PRICES[priceId(model)];
   if (!p) return null;
   return (
     (t.input * p.input +

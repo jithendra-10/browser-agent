@@ -1,0 +1,50 @@
+{
+  "runId": "20261210T163126Z-ablation-f95c-1-baseline-seed",
+  "config": "baseline",
+  "site": "seed",
+  "ui": "default",
+  "model": "anthropic/claude-haiku-5.5",
+  "effort": "medium",
+  "tasks": 10,
+  "succeeded": 7,
+  "successRate": 0.7,
+  "tokensPerRun": 11682.1,
+  "llmCallsPerRun": 5.9,
+  "costPerRunUsd": 0.0013621699999999998,
+  "billedInr": {
+    "perRun": 0.14575346337013775,
+    "total": 1.4575346337013775
+  },
+  "p50LatencyMs": 6248,
+  "p95LatencyMs": 20924,
+  "byCategory": {
+    "price": {
+      "tasks": 2,
+      "succeeded": 2
+    },
+    "stock": {
+      "tasks": 2,
+      "succeeded": 2
+    },
+    "variants": {
+      "tasks": 1,
+      "succeeded": 1
+    },
+    "promo": {
+      "tasks": 2,
+      "succeeded": 1
+    },
+    "compare": {
+      "tasks": 1,
+      "succeeded": 0
+    },
+    "checkout": {
+      "tasks": 2,
+      "succeeded": 1
+    }
+  },
+  "failureKinds": {
+    "argument_rejected": 2,
+    "no_element": 1
+  }
+}

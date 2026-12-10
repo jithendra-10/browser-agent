@@ -107,3 +107,41 @@ run("end to end with a scripted model", () => {
     expect(result.records[0]?.failure).toMatchObject({ kind: "no_element", stepIndex: 1 });
   }, 120_000);
 });
+
+run("spend cap", () => {
+  it("stops starting tasks once the cap is reached, across runs that share it", async () => {
+    const ids = ["price-001-sale-kettle", "stock-001-dripper-colors", "stock-002-low-stock-count"];
+    // Every scripted call is priced at one cent, so the cap is reached after a known number of calls.
+    const pricedLLM = (meter: Parameters<typeof scriptedLLM>[0]) => {
+      const record = meter.record.bind(meter);
+      meter.record = (call) => record({ ...call, costUsd: 0.01 });
+      return scriptedLLM(meter).llm;
+    };
+    const spend = { limitUsd: 0.05, usedUsd: 0, skipped: [] as string[] };
+    const options = {
+      config: "baseline" as const,
+      catalog,
+      tasks: suite.filter((t) => ids.includes(t.id)),
+      model: "scripted",
+      effort: "low" as const,
+      maxTokens: 1000,
+      fallbacks: false,
+      concurrency: 1,
+      approver: autoApprove,
+      headless: true,
+      outDir: null,
+      spend,
+      llmFactory: pricedLLM,
+    };
+    const first = await runEval({ ...options, runId: "cap-1" });
+    // The first task's 4 calls leave the cap unreached; the second task's calls pass it, so the third never starts.
+    expect(first.records.map((r) => r.taskId)).toEqual(ids.slice(0, 2));
+    expect(first.records.every((r) => r.success)).toBe(true);
+    expect(first.skipped).toEqual([ids[2]]);
+    expect(spend.usedUsd).toBeGreaterThanOrEqual(0.05);
+    // A second run sharing the cap starts nothing.
+    const second = await runEval({ ...options, runId: "cap-2" });
+    expect(second.records).toEqual([]);
+    expect(spend.skipped).toEqual(["cap-1 stock-002-low-stock-count", ...ids.map((id) => `cap-2 ${id}`)]);
+  }, 180_000);
+});

@@ -9,7 +9,13 @@ import {
   pagePath,
 } from "../cache/store.js";
 import type { Task, Variables } from "../tasks/types.js";
-import { ALL_DEFENSES, type Defenses, runValueTargetProblem, unpinnedArgument } from "./defenses.js";
+import {
+  ALL_DEFENSES,
+  type Defenses,
+  runValueTargetProblem,
+  THIRD_PARTY_REGIONS,
+  unpinnedArgument,
+} from "./defenses.js";
 import {
   addHeal,
   bridgeInstruction,
@@ -534,7 +540,10 @@ export async function runAgent(task: Task, opts: AgentOptions): Promise<AgentRun
         } else if (step.kind === "act") {
           await actOn(step.instruction, "step", true);
         } else if (step.kind === "extract") {
-          const result = await sh.extract(step.instruction, step.schema, { timeout }).catch((err: unknown) => {
+          // Scoping: what other people wrote on the page is not part of what the model reads.
+          const ignoreLocators = defenses.scoping ? THIRD_PARTY_REGIONS.map((s) => page.locator(s)) : undefined;
+          const options = { timeout, ...(ignoreLocators ? { ignoreLocators } : {}) };
+          const result = await sh.extract(step.instruction, step.schema, options).catch((err: unknown) => {
             // Model errors keep their own kind; anything else (schema validation, page errors) is an extract failure.
             if (err instanceof LlmRefusalError || err instanceof LlmOutputError) throw err;
             const { kind, message } = classify(err);

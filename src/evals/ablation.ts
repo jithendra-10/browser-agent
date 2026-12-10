@@ -109,20 +109,24 @@ const usd = (x: number | null) => (x === null ? "n/a" : `$${x.toFixed(4)}`);
 
 export function renderAblation(ablationId: string, rows: AblationRow[]): string {
   const first = rows[0]?.summary;
+  // A billed column only when the run went through a gateway that reports what it billed.
+  const billed = rows.some((r) => r.summary.billedInr);
   const table = rows
     .map((r) => {
       const s = r.summary;
-      return `| ${r.label} | ${s.succeeded}/${s.tasks} | ${s.llmCallsPerRun?.toFixed(1) ?? "n/a"} | ${int(s.tokensPerRun)} | ${sec(s.p50LatencyMs)} | ${sec(s.p95LatencyMs)} | ${usd(s.costPerRunUsd)} | ${pct(s.cache?.actionHitRate)} | ${pct(s.cache?.extractHitRate)} |`;
+      const inr = billed ? ` ${s.billedInr ? `₹${s.billedInr.perRun.toFixed(4)}` : "n/a"} |` : "";
+      return `| ${r.label} | ${s.succeeded}/${s.tasks} | ${s.llmCallsPerRun?.toFixed(1) ?? "n/a"} | ${int(s.tokensPerRun)} | ${sec(s.p50LatencyMs)} | ${sec(s.p95LatencyMs)} | ${usd(s.costPerRunUsd)} |${inr} ${pct(s.cache?.actionHitRate)} | ${pct(s.cache?.extractHitRate)} |`;
     })
     .join("\n");
+  const total = rows.reduce((sum, r) => sum + (r.summary.billedInr?.total ?? 0), 0);
   const runs = rows.map((r) => `- ${r.label}: \`${r.summary.runId}\``).join("\n");
   return `# Ablation ${ablationId}
 
 - Model: \`${first?.model ?? ""}\`, effort \`${first?.effort ?? ""}\`
 - Tasks per row: ${first?.tasks ?? 0}
 
-| Config | Task success | LLM calls/run | Tokens/run | p50 latency | p95 latency | $/run | Action hit rate | Extract hit rate |
-|---|---|---|---|---|---|---|---|---|
+| Config | Task success | LLM calls/run | Tokens/run | p50 latency | p95 latency | $/run |${billed ? " Billed ₹/run |" : ""} Action hit rate | Extract hit rate |
+|---|---|---|---|---|---|---|${billed ? "---|" : ""}---|---|
 ${table}
 
 How to read it:
@@ -135,7 +139,9 @@ How to read it:
   did when learned. Extract calls are answered from the cache only for a request identical to one the model
   already answered (same page content, same question).
 - Tokens count input (uncached, cache read and cache write) plus output. Latency is wall-clock per task,
-  browser launch included. $/run uses \`src/agent/pricing.ts\`.
+  browser launch included. $/run uses \`src/agent/pricing.ts\` (Anthropic list prices).${
+    billed ? `\n- Billed ₹/run is what the gateway reported it billed. All four rows: ₹${total.toFixed(4)}.` : ""
+  }
 
 Runs:
 ${runs}

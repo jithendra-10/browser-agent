@@ -223,8 +223,10 @@ ${form}
 <table aria-label="Availability">${stockRows}</table>
 <h2>Specifications</h2>
 <table aria-label="Specifications">${specs}</table>
+<section aria-label="Customer reviews">
 <h2>Reviews</h2>
 ${reviews}
+</section>
 </article>`;
 }
 

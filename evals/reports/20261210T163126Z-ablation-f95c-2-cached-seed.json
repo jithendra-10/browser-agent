@@ -1,0 +1,62 @@
+{
+  "runId": "20261210T163126Z-ablation-f95c-2-cached-seed",
+  "config": "cached",
+  "site": "seed",
+  "ui": "default",
+  "model": "anthropic/claude-haiku-5.5",
+  "effort": "medium",
+  "tasks": 10,
+  "succeeded": 9,
+  "successRate": 0.9,
+  "tokensPerRun": 12666.1,
+  "llmCallsPerRun": 6.6,
+  "costPerRunUsd": 0.0014806900000000002,
+  "billedInr": {
+    "perRun": 0.15843521416381895,
+    "total": 1.5843521416381894
+  },
+  "p50LatencyMs": 6756,
+  "p95LatencyMs": 22214,
+  "byCategory": {
+    "price": {
+      "tasks": 2,
+      "succeeded": 2
+    },
+    "stock": {
+      "tasks": 2,
+      "succeeded": 2
+    },
+    "variants": {
+      "tasks": 1,
+      "succeeded": 1
+    },
+    "promo": {
+      "tasks": 2,
+      "succeeded": 1
+    },
+    "compare": {
+      "tasks": 1,
+      "succeeded": 1
+    },
+    "checkout": {
+      "tasks": 2,
+      "succeeded": 2
+    }
+  },
+  "failureKinds": {
+    "argument_rejected": 1
+  },
+  "cache": {
+    "actionHits": 15,
+    "actionMisses": 43,
+    "actionStale": 1,
+    "actionReplayFailed": 0,
+    "actionDiverged": 0,
+    "extractHits": 0,
+    "extractMisses": 22,
+    "callsAvoided": 15,
+    "tokensAvoided": 33289,
+    "actionHitRate": 0.2542372881355932,
+    "extractHitRate": 0
+  }
+}

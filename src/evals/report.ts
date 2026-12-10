@@ -95,7 +95,11 @@ export function renderReport(summary: Summary, records: TaskRecord[]): string {
 |---|---|---|---|---|---|
 | ${summary.succeeded}/${summary.tasks} (${fmt.pct(summary.successRate)}) | ${fmt.int(summary.tokensPerRun)} | ${summary.llmCallsPerRun?.toFixed(1) ?? "n/a"} | ${fmt.sec(summary.p50LatencyMs)} | ${fmt.sec(summary.p95LatencyMs)} | ${fmt.usd(summary.costPerRunUsd)} |
 
-Tokens count input (uncached, cache read and cache write) plus output, thinking included.
+${
+  summary.billedInr
+    ? `Billed by the gateway: ₹${summary.billedInr.perRun.toFixed(4)} per run, ₹${summary.billedInr.total.toFixed(4)} in all. $/run is at Anthropic list prices.\n\n`
+    : ""
+}Tokens count input (uncached, cache read and cache write) plus output, thinking included.
 Latency is wall-clock per task, browser launch included.
 
 ## By category

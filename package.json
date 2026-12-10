@@ -11,6 +11,7 @@
     "store": "tsx src/store/main.ts",
     "agent": "tsx src/cli.ts",
     "eval": "tsx src/cli.ts eval",
+    "viewer": "tsx src/cli.ts viewer",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",

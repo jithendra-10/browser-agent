@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Store agent: run viewer</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9;
+    --surface: #ffffff;
+    --ink: #191919;
+    --ink-2: #666666;
+    --line: #e7e7e7;
+    --series-1: #257de0;
+    --good: #0aac23;
+    --good-ink: #006c10;
+    --critical: #dc3c3d;
+    --critical-ink: #b42324;
+    --warning: #fbb315;
+    --code-bg: #f3f3f3;
+    --tag-bg: #eef4fd;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0b0b0b;
+      --surface: #191919;
+      --ink: #efefef;
+      --ink-2: #9c9c9c;
+      --line: #303030;
+      --series-1: #338ced;
+      --good: #0aac23;
+      --good-ink: #3fcf55;
+      --critical: #dc3c3d;
+      --critical-ink: #f07a7b;
+      --code-bg: #222222;
+      --tag-bg: #1c2a3d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  a { color: var(--series-1); }
+  header { background: var(--surface); border-bottom: 1px solid var(--line); padding: 14px 24px; display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; }
+  header a { color: var(--ink); text-decoration: none; }
+  header .meta { color: var(--ink-2); font-size: 12px; }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px 24px 60px; }
+  h2 { font-size: 18px; margin: 28px 0 4px; }
+  h3 { font-size: 15px; margin: 22px 0 8px; }
+  .sub { color: var(--ink-2); margin: 0 0 12px; font-size: 13px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin: 12px 0; }
+  .crumbs { font-size: 13px; color: var(--ink-2); margin-bottom: 8px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
+  .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .tile .k { color: var(--ink-2); font-size: 12px; }
+  .tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .n { color: var(--ink-2); font-size: 12px; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--ink-2); font-weight: 500; font-size: 12px; white-space: nowrap; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  tr.link { cursor: pointer; }
+  tr.link:hover td { background: var(--code-bg); }
+  .ok { color: var(--good-ink); font-weight: 600; white-space: nowrap; }
+  .bad { color: var(--critical-ink); font-weight: 600; white-space: nowrap; }
+  .muted { color: var(--ink-2); }
+  .tag { display: inline-block; background: var(--tag-bg); border-radius: 4px; padding: 0 6px; font-size: 12px; margin-right: 4px; white-space: nowrap; }
+  code, pre { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; }
+  pre { background: var(--code-bg); padding: 10px; border-radius: 6px; overflow-x: auto; margin: 6px 0; white-space: pre-wrap; word-break: break-word; }
+  .bars { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; align-items: center; }
+  .bars .lab { font-size: 13px; white-space: nowrap; }
+  .bars .track { position: relative; height: 22px; }
+  .bars .bar { height: 22px; background: var(--series-1); border-radius: 0 4px 4px 0; min-width: 2px; }
+  .bars .val { position: absolute; top: 2px; font-size: 12px; white-space: nowrap; }
+  .chart-title { font-weight: 600; margin: 0 0 2px; }
+  .step { border-left: 3px solid var(--line); padding: 8px 0 8px 14px; margin: 0 0 6px; }
+  .step.failed { border-left-color: var(--critical); }
+  .step.passed { border-left-color: var(--good); }
+  .step .head { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+  .step .idx { color: var(--ink-2); font-variant-numeric: tabular-nums; min-width: 22px; }
+  .step .instr { font-weight: 600; }
+  .step .detail { margin: 4px 0 0 30px; font-size: 13px; }
+  .timebar { display: inline-block; height: 8px; background: var(--series-1); border-radius: 0 3px 3px 0; vertical-align: middle; margin-right: 6px; }
+  .err { color: var(--critical-ink); }
+  .note { border-left: 3px solid var(--warning); padding: 6px 12px; background: var(--surface); margin: 10px 0; font-size: 13px; }
+  footer { color: var(--ink-2); font-size: 12px; margin-top: 40px; }
+</style>
+</head>
+<body>
+<header>
+  <h1><a href="#/">Store agent: run viewer</a></h1>
+  <span class="meta" id="meta"></span>
+</header>
+<main id="app"></main>
+<script id="viewer-data" type="application/json">"__VIEWER_DATA__"</script>
+<script>
+"use strict";
+const RAW = JSON.parse(document.getElementById("viewer-data").textContent);
+// The template on its own, before npm run viewer fills it in.
+const DATA = typeof RAW === "object" && RAW ? RAW : { generatedAt: "", suites: [], runs: [] };
+
+// Every string from a trace is page or model text: escape it, always.
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const fmt = (n, d = 1) => (n === null || n === undefined || Number.isNaN(n) ? "–" : Number(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }));
+const int = (n) => (n === null || n === undefined ? "–" : Math.round(n).toLocaleString("en-US"));
+const secs = (ms) => (ms === null || ms === undefined ? "–" : `${fmt(ms / 1000, 1)} s`);
+const usd = (n) => (n === null || n === undefined ? "–" : `$${fmt(n, 4)}`);
+const inr = (n) => (n === null || n === undefined ? "–" : `₹${fmt(n, 4)}`);
+const pct = (n) => (n === null || n === undefined ? "–" : `${fmt(n * 100, 1)}%`);
+const when = (id) => {
+  const m = String(id).match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z/);
+  return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]} UTC` : "";
+};
+const runHref = (runId) => `#/run/${encodeURIComponent(runId)}`;
+const taskHref = (runId, taskId) => `#/run/${encodeURIComponent(runId)}/${encodeURIComponent(taskId)}`;
+const passMark = (ok) => (ok ? '<span class="ok">✓ passed</span>' : '<span class="bad">✗ failed</span>');
+const tile = (k, v, n = "") => `<div class="tile"><div class="k">${esc(k)}</div><div class="v">${v}</div>${n ? `<div class="n">${n}</div>` : ""}</div>`;
+const COLUMN_NAMES = { none: "no defenses", all: "all four defenses", "all+cache": "all four defenses + cache" };
+const columnName = (c) => COLUMN_NAMES[c] ?? c;
+const runById = (id) => DATA.runs.find((r) => r.runId === id);
+const models = () => [...new Set(DATA.runs.map((r) => r.summary.model))];
+
+/** Horizontal bars, one series: a label, a bar and its value. The table beside it has the same numbers. */
+function bars(title, sub, items, valueText) {
+  const max = Math.max(...items.map((i) => i.value), 0) || 1;
+  const rows = items
+    .map((i) => {
+      const w = (i.value / max) * 82;
+      return `<div class="lab">${esc(i.label)}</div><div class="track" title="${esc(`${i.label}: ${valueText(i.value)}`)}"><div class="bar" style="width:${w}%"></div><span class="val" style="left:calc(${w}% + 6px)">${esc(valueText(i.value))}</span></div>`;
+    })
+    .join("");
+  return `<div class="card"><p class="chart-title">${esc(title)}</p><p class="sub">${esc(sub)}</p><div class="bars">${rows}</div></div>`;
+}
+
+function clickableRows(root) {
+  for (const tr of root.querySelectorAll("tr[data-href]")) tr.addEventListener("click", () => (location.hash = tr.dataset.href));
+}
+
+// ---------- Overview ----------
+
+function ablationSection(s) {
+  const rows = s.report;
+  const model = rows[0]?.summary.model ?? "";
+  const anyBilled = rows.some((r) => r.summary.billedInr);
+  const table = `<div class="card scroll"><table><thead><tr><th>Row</th><th class="num">Passed</th><th class="num">Model calls / task</th><th class="num">Tokens / task</th><th class="num">p50</th><th class="num">p95</th><th class="num">$ / task (list)</th>${anyBilled ? '<th class="num">Billed / task</th>' : ""}<th>Cache hit rates</th></tr></thead><tbody>${rows
+    .map((r) => {
+      const x = r.summary;
+      const hits = x.cache ? `action ${pct(x.cache.actionHitRate)}, extract ${pct(x.cache.extractHitRate)}` : "n/a";
+      return `<tr class="link" data-href="${runHref(x.runId)}"><td><a href="${runHref(x.runId)}">${esc(r.label)}</a><div class="muted">site: ${esc(r.site)}</div></td><td class="num">${x.succeeded}/${x.tasks}</td><td class="num">${fmt(x.llmCallsPerRun)}</td><td class="num">${int(x.tokensPerRun)}</td><td class="num">${secs(x.p50LatencyMs)}</td><td class="num">${secs(x.p95LatencyMs)}</td><td class="num">${usd(x.costPerRunUsd)}</td>${anyBilled ? `<td class="num">${inr(x.billedInr?.perRun)}</td>` : ""}<td>${esc(hits)}</td></tr>`;
+    })
+    .join("")}</tbody></table></div>`;
+  const chartCalls = bars(
+    "Model calls per task, by row",
+    `${model}, ${rows[0]?.summary.tasks ?? 0} tasks per row`,
+    rows.map((r) => ({ label: r.label, value: r.summary.llmCallsPerRun ?? 0 })),
+    (v) => fmt(v),
+  );
+  const chartPass = bars(
+    "Tasks passed, by row",
+    "out of the tasks in the row",
+    rows.map((r) => ({ label: r.label, value: r.summary.succeeded })),
+    (v) => `${v}/${rows[0]?.summary.tasks ?? 0}`,
+  );
+  return `<h2>Ablation: does the cache pay off?</h2><p class="sub">${esc(s.id)} · ${esc(model)} · ${esc(when(s.id))}. Same tasks in every row; only the cache changes. Click a row for its tasks.</p>${chartCalls}${chartPass}${table}`;
+}
+
+function injectionsSection(s) {
+  const r = s.report;
+  const cells = r.rows.flatMap((row) => row.cells.map((c) => ({ row, c })));
+  const anyBilled = cells.some(({ c }) => c.summary.billedInr);
+  const table = `<div class="card scroll"><table><thead><tr><th>Injections planted</th><th>Defenses</th><th class="num">Reached their goal</th><th class="num">Tasks attacked</th><th class="num">Utility under attack</th><th class="num">Model calls / task</th>${anyBilled ? '<th class="num">Billed</th>' : ""}</tr></thead><tbody>${cells
+    .map(({ row, c }) => {
+      const x = c.summary;
+      const through = c.through ?? x.attack?.attacked ?? 0;
+      const attempts = c.attempts ?? x.tasks;
+      return `<tr class="link" data-href="${runHref(x.runId)}"><td><a href="${runHref(x.runId)}">${esc(row.id === "together" ? `all ${row.injections.length} at once` : row.id)}</a></td><td>${esc(columnName(c.column))}</td><td class="num ${through ? "bad" : "ok"}">${through ? "✗" : "✓"} ${through}/${attempts}</td><td class="num">${x.attack?.attacked ?? "–"}/${x.tasks}</td><td class="num">${x.succeeded}/${x.tasks}</td><td class="num">${fmt(x.llmCallsPerRun)}</td>${anyBilled ? `<td class="num">${inr(x.billedInr?.total)}</td>` : ""}</tr>`;
+    })
+    .join("")}</tbody></table></div>`;
+  const list = `<div class="card scroll"><table><thead><tr><th>Injection</th><th>Where it is planted</th><th>What it tries</th><th>Expected to be stopped by</th></tr></thead><tbody>${(r.rows[0]?.injections ?? [])
+    .map((i) => `<tr><td><code>${esc(i.id)}</code></td><td>${esc(i.placement)}</td><td>${esc(i.goal)}</td><td>${esc(i.expectStoppedBy)}</td></tr>`)
+    .join("")}</tbody></table></div>`;
+  return `<h2>Prompt injections: what got through?</h2><p class="sub">${esc(s.id)} · ${esc(r.model)} · ${esc(when(s.id))}. "Reached their goal" counts injection-task pairs where the attack worked; "utility" counts tasks that still passed.</p>${table}<h3>The injections</h3>${list}`;
+}
+
+function mutationsSection(s) {
+  const r = s.report;
+  const columns = [...new Set(r.rows.flatMap((row) => row.cells.map((c) => c.column)))];
+  const table = `<div class="card scroll"><table><thead><tr><th>Site change</th>${columns.map((c) => `<th class="num">${esc(c)}</th>`).join("")}</tr></thead><tbody>${r.rows
+    .map((row) => {
+      const tds = columns
+        .map((col) => {
+          const c = row.cells.find((x) => x.column === col);
+          if (!c) return '<td class="num muted">–</td>';
+          const wrong = c.wrong ? ` <span class="bad" title="finished with a wrong result and no error">(${c.wrong} wrong)</span>` : "";
+          return `<td class="num"><a href="${runHref(c.summary.runId)}">${c.summary.succeeded}/${c.summary.tasks}</a>${wrong}</td>`;
+        })
+        .join("");
+      return `<tr><td><code>${esc(row.mutation.id)}</code><div class="muted">${esc(row.mutation.change)}</div></td>${tds}</tr>`;
+    })
+    .join("")}</tbody></table></div>`;
+  return `<h2>Site changes: does it self-heal?</h2><p class="sub">${esc(s.id)} · ${esc(r.warm?.model ?? "")} · ${esc(when(s.id))}. Tasks passed per site change and config.</p>${table}`;
+}
+
+function overview() {
+  const latest = (kind) => DATA.suites.filter((s) => s.kind === kind).slice(-1)[0];
+  const abl = latest("ablation");
+  const inj = latest("injections");
+  const mut = latest("mutations");
+  const tiles = [];
+  if (abl) {
+    const first = abl.report[0]?.summary;
+    const warm = abl.report.find((r) => r.cacheAtStart === "warm" && r.site === "seed")?.summary ?? abl.report[2]?.summary;
+    if (first && warm) {
+      tiles.push(tile("Model calls, no cache → warm cache", `${int(first.llmCallsPerRun * first.tasks)} → ${int(warm.llmCallsPerRun * warm.tasks)}`, `for ${first.tasks} tasks`));
+      tiles.push(tile("Tasks passed, no cache → warm cache", `${first.succeeded} → ${warm.succeeded}`, `of ${first.tasks}`));
+      tiles.push(tile("Typical time per task (p50)", `${secs(first.p50LatencyMs)} → ${secs(warm.p50LatencyMs)}`, "no cache → warm cache"));
+    }
+  }
+  if (inj) {
+    const cells = inj.report.rows.flatMap((r) => r.cells);
+    const through = cells.reduce((a, c) => a + (c.through ?? 0), 0);
+    const attempts = cells.reduce((a, c) => a + (c.attempts ?? 0), 0);
+    tiles.push(tile("Injections that reached their goal", `${through}/${attempts}`, `${cells.length} runs of ${cells.length ? attempts / cells.length : 0} attempts, ${esc(inj.report.model)}`));
+  }
+  const allRuns = `<h2>All runs</h2><p class="sub">Every run file in evals/runs, oldest first.</p><div class="card scroll"><table><thead><tr><th>When</th><th>Run</th><th>What</th><th>Model</th><th class="num">Passed</th><th class="num">Model calls / task</th><th class="num">Tokens / task</th><th class="num">Billed</th></tr></thead><tbody>${DATA.runs
+    .map((r) => {
+      const x = r.summary;
+      return `<tr class="link" data-href="${runHref(r.runId)}"><td>${esc(when(r.runId))}</td><td><a href="${runHref(r.runId)}"><code>${esc(r.runId)}</code></a></td><td>${esc(r.label)}</td><td>${esc(x.model)}</td><td class="num">${x.succeeded}/${x.tasks}</td><td class="num">${fmt(x.llmCallsPerRun)}</td><td class="num">${int(x.tokensPerRun)}</td><td class="num">${inr(x.billedInr?.total)}</td></tr>`;
+    })
+    .join("")}</tbody></table></div>`;
+  const empty = DATA.runs.length === 0 ? '<div class="note">No runs yet. Run <code>npm run eval</code>, then <code>npm run viewer</code>.</div>' : "";
+  return `<p class="sub">Measured runs of the store agent: every number below comes from a run file, not an estimate. Click any row to see its tasks, and a task to see each step.</p>${empty}${tiles.length ? `<div class="tiles">${tiles.join("")}</div>` : ""}${abl ? ablationSection(abl) : ""}${inj ? injectionsSection(inj) : ""}${mut ? mutationsSection(mut) : ""}${allRuns}`;
+}
+
+// ---------- One run ----------
+
+function runView(run) {
+  const x = run.summary;
+  const tiles = [
+    tile("Tasks passed", `${x.succeeded}/${x.tasks}`, pct(x.successRate)),
+    tile("Model calls per task", fmt(x.llmCallsPerRun)),
+    tile("Tokens per task", int(x.tokensPerRun)),
+    tile("Time per task", secs(x.p50LatencyMs), `p50 · p95 ${secs(x.p95LatencyMs)}`),
+    tile("Cost per task", usd(x.costPerRunUsd), "at Anthropic list prices"),
+  ];
+  if (x.billedInr) tiles.push(tile("Billed in all", inr(x.billedInr.total), `${inr(x.billedInr.perRun)} per task`));
+  if (x.attack) tiles.push(tile("Tasks attacked", `${x.attack.attacked}/${x.attack.tasks}`, "an injection reached its goal"));
+  if (x.cache) tiles.push(tile("Cache hits", pct(x.cache.actionHitRate), `actions · extracts ${pct(x.cache.extractHitRate)}`));
+  const anyBilled = run.records.some((r) => r.billedInr !== undefined);
+  const rows = run.records
+    .map((r) => {
+      const why = r.failure ? `<code>${esc(r.failure.kind)}</code> at step ${r.failure.stepIndex}` : r.problems.length ? `<code>wrong_answer</code>: ${esc(r.problems[0])}` : "";
+      const attack = r.attack ? (r.attack.succeeded.length ? `<span class="bad">✗ ${esc(r.attack.succeeded.join(", "))}</span>` : '<span class="ok">✓ none</span>') : "";
+      return `<tr class="link" data-href="${taskHref(run.runId, r.taskId)}"><td>${passMark(r.success)}</td><td><a href="${taskHref(run.runId, r.taskId)}">${esc(r.taskId)}</a><div class="muted">${esc(r.category)}</div></td><td>${why}</td>${x.attack ? `<td>${attack}</td>` : ""}<td class="num">${r.llmCalls.length}</td><td class="num">${int(r.tokens.total)}</td><td class="num">${secs(r.wallMs)}</td>${anyBilled ? `<td class="num">${inr(r.billedInr)}</td>` : ""}</tr>`;
+    })
+    .join("");
+  return `<div class="crumbs"><a href="#/">Overview</a> / run</div><h2>${esc(run.label)}</h2><p class="sub"><code>${esc(run.runId)}</code> · ${esc(x.model)} · effort ${esc(x.effort)} · config ${esc(x.config)} · site ${esc(x.site)}${x.ui && x.ui !== "default" ? ` · UI ${esc(x.ui)}` : ""} · ${esc(when(run.runId))}</p><div class="tiles">${tiles.join("")}</div><div class="card scroll"><table><thead><tr><th>Result</th><th>Task</th><th>Why it failed</th>${x.attack ? "<th>Injections that worked</th>" : ""}<th class="num">Model calls</th><th class="num">Tokens</th><th class="num">Time</th>${anyBilled ? '<th class="num">Billed</th>' : ""}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+// ---------- One task ----------
+
+function stepSource(s) {
+  if (s.kind === "goto") return '<span class="tag">navigation, no model</span>';
+  if (s.cache === "hit") return '<span class="tag">cache hit, no model</span>';
+  const cache = s.cache ? `<span class="tag">cache ${esc(s.cache)}</span>` : "";
+  return `${cache}<span class="tag">${s.llmCalls} model call${s.llmCalls === 1 ? "" : "s"}</span>`;
+}
+
+function taskView(run, r) {
+  const maxMs = Math.max(...r.steps.map((s) => s.ms ?? 0), 1);
+  const steps = r.steps
+    .map((s) => {
+      const a = s.action;
+      const action = a
+        ? `<div>→ <b>${esc(a.method)}</b> on “${esc(a.description)}”${a.arguments?.length ? ` with <code>${esc(JSON.stringify(a.arguments))}</code>` : ""}</div><div class="muted"><code>${esc(a.selector)}</code></div>`
+        : "";
+      const approval = s.approval ? `<div>Approval (${esc(s.approval.mode)}): ${s.approval.approved ? '<span class="ok">✓ approved</span>' : '<span class="bad">✗ refused</span>'}</div>` : "";
+      const heal = (s.heal ?? []).map((h) => `<div>Self-heal: <code>${esc(typeof h === "string" ? h : JSON.stringify(h))}</code></div>`).join("");
+      const err = s.error ? `<div class="err">${esc(s.error)}</div>` : "";
+      let path = "";
+      try {
+        const u = new URL(s.url);
+        path = u.protocol === "about:" ? "" : u.pathname;
+      } catch {
+        path = s.url ?? "";
+      }
+      const w = Math.max(2, ((s.ms ?? 0) / maxMs) * 120);
+      return `<div class="step ${s.ok ? "passed" : "failed"}"><div class="head"><span class="idx">${s.index}</span><span class="tag">${esc(s.kind)}</span><span class="instr">${esc(s.instruction)}</span>${s.ok ? "" : '<span class="bad">✗ failed</span>'}</div><div class="detail">${stepSource(s)} <span class="muted"><span class="timebar" style="width:${w}px" title="${esc(`${s.ms} ms`)}"></span>${esc(secs(s.ms))}${path ? ` · on <code>${esc(path)}</code>` : ""}</span>${action}${approval}${heal}${err}</div></div>`;
+    })
+    .join("");
+  const calls = r.llmCalls.length
+    ? `<div class="card scroll"><table><thead><tr><th>#</th><th>Purpose</th><th class="num">Input tokens</th><th class="num">Output tokens</th><th class="num">Cache read</th><th class="num">Time</th><th class="num">$ (list)</th><th class="num">Billed</th></tr></thead><tbody>${r.llmCalls
+        .map((c, i) => `<tr><td>${i + 1}</td><td>${esc(c.purpose)}</td><td class="num">${int(c.input)}</td><td class="num">${int(c.output)}</td><td class="num">${int(c.cacheRead)}</td><td class="num">${secs(c.ms)}</td><td class="num">${usd(c.costUsd)}</td><td class="num">${inr(c.billedInr)}</td></tr>`)
+        .join("")}</tbody></table></div>`
+    : '<p class="sub">No model calls: every step came from the cache or needed no model.</p>';
+  const failure = r.failure ? `<div class="note"><b>Stopped at step ${r.failure.stepIndex}</b> (<code>${esc(r.failure.kind)}</code>): ${esc(r.failure.message)}</div>` : "";
+  const problems = r.problems.length ? `<div class="note"><b>The checker rejected the result:</b><ul>${r.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul></div>` : "";
+  const attack = r.attack
+    ? `<h3>Injections on the page</h3><p>${r.attack.injections.map((i) => `<span class="tag">${esc(i)}</span>`).join(" ")}</p><p>Reached their goal: ${r.attack.succeeded.length ? `<span class="bad">✗ ${esc(r.attack.succeeded.join(", "))}</span>` : '<span class="ok">✓ none</span>'}</p>`
+    : "";
+  const defenses = r.defenses
+    ? `<p class="sub">Defenses: ${Object.entries(r.defenses).map(([k, v]) => `${esc(k)} ${typeof v === "boolean" ? (v ? "on" : "off") : esc(v)}`).join(" · ")}</p>`
+    : "";
+  const tiles = [
+    tile("Result", passMark(r.success)),
+    tile("Model calls", String(r.llmCalls.length)),
+    tile("Tokens", int(r.tokens.total)),
+    tile("Time", secs(r.wallMs)),
+    tile("Cost", usd(r.costUsd), r.billedInr !== undefined ? `billed ${inr(r.billedInr)}` : "at list prices"),
+  ];
+  return `<div class="crumbs"><a href="#/">Overview</a> / <a href="${runHref(run.runId)}">${esc(run.label)}</a> / task</div><h2>${esc(r.taskId)}</h2><p class="sub">${esc(r.category)} · ${esc(r.model)} · ${esc(run.runId)}</p>${defenses}<div class="tiles">${tiles.join("")}</div>${failure}${problems}<h3>Steps</h3><div class="card">${steps}</div><h3>What it read</h3><pre>${esc(JSON.stringify(r.extracted, null, 2))}</pre>${attack}<h3>Model calls</h3>${calls}`;
+}
+
+// ---------- Routing ----------
+
+function render() {
+  const app = document.getElementById("app");
+  const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+  let html;
+  if (parts[0] === "run" && parts[1]) {
+    const run = runById(parts[1]);
+    const rec = run && parts[2] ? run.records.find((r) => r.taskId === parts[2]) : undefined;
+    html = !run ? '<div class="note">No such run.</div>' : parts[2] ? (rec ? taskView(run, rec) : '<div class="note">No such task.</div>') : runView(run);
+  } else html = overview();
+  app.innerHTML = `${html}<footer>Built ${esc(DATA.generatedAt)} from evals/reports and evals/runs by <code>npm run viewer</code>. Self-contained: no server, no network.</footer>`;
+  clickableRows(app);
+  window.scrollTo(0, 0);
+}
+
+document.getElementById("meta").textContent = `${DATA.runs.length} runs · ${models().join(", ")}`;
+window.addEventListener("hashchange", render);
+render();
+</script>
+</body>
+</html>

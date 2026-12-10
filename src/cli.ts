@@ -22,6 +22,7 @@ import { MUTATIONS, mutatedUi, mutation } from "./mutations/index.js";
 import { loadCatalog } from "./store/catalog.js";
 import { SITES, type SiteName, siteCatalog } from "./store/drift.js";
 import { buildSuite } from "./tasks/suite.js";
+import { buildViewer } from "./viewer/build.js";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
 
@@ -33,6 +34,7 @@ const USAGE = `Usage:
   npm run agent -- injections [options]        injections table: what each defense stops (src/injections/)
   npm run agent -- report <run.jsonl>          rebuild a report from a saved run
   npm run agent -- cache [--cache-dir <dir>]   what the cache holds
+  npm run viewer [-- <out.html>]               build the run viewer (default evals/viewer/index.html)
 
 Eval options:
   --config <name>        ${CONFIGS.join(" | ")} (default baseline)
@@ -173,6 +175,14 @@ async function main(): Promise<void> {
       .filter(Boolean)
       .map((l) => JSON.parse(l) as TaskRecord);
     console.log(renderReport(summarize(records), records));
+    return;
+  }
+
+  if (command === "viewer") {
+    const { outFile, data } = buildViewer("evals", arg ?? "evals/viewer/index.html");
+    console.log(
+      `Run viewer: ${outFile} (${data.runs.length} runs, ${data.suites.length} suites). Open it in a browser.`,
+    );
     return;
   }
 

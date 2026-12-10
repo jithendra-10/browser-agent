@@ -1,0 +1,27 @@
+{
+  "runId": "20261210T171449Z-baseline-6944",
+  "config": "baseline",
+  "site": "seed",
+  "ui": "default",
+  "model": "anthropic/claude-haiku-5.5",
+  "effort": "medium",
+  "tasks": 1,
+  "succeeded": 1,
+  "successRate": 1,
+  "tokensPerRun": 6931,
+  "llmCallsPerRun": 4,
+  "costPerRunUsd": 0.0008519000000000002,
+  "billedInr": {
+    "perRun": 0.09115409636463902,
+    "total": 0.09115409636463902
+  },
+  "p50LatencyMs": 6271,
+  "p95LatencyMs": 6271,
+  "byCategory": {
+    "price": {
+      "tasks": 1,
+      "succeeded": 1
+    }
+  },
+  "failureKinds": {}
+}

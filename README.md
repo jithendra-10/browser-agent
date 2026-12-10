@@ -275,7 +275,7 @@ How to read the Claude run:
 2. **M2:** add action caching and deterministic replay; ablation table v1. _Action cache with fingerprint checks and post-replay verification, extraction memo, a "data changed" store and the `ablation` command done and tested offline, and the ablation run on Claude Haiku 5.5 (rows 1-4 above); to go: the same run on Opus._
 3. **M3:** build the mutation harness, then add self-heal and measure how often it recovers. _Mutation harness (8 mutations), self-heal (dialogs, dead clicks, new flow steps), the `replay-unverified` control and the `mutations` command done and tested offline; to go: the first mutations run against the API._
 4. **M4:** add the injection suite, the defenses (allowlist, approval, secret isolation) and the attack-rate metric. _7 injections, an attacker server, argument pinning, extraction scoping, scoped approval, switchable defenses and the `injections` command done and tested offline; and all seven planted together run on Claude Haiku 5.5 (0 of 70 got through, with or without the defenses); to go: the one-at-a-time rows and the other columns on Claude, and Opus._
-5. **M5:** add the Online-Mind2Web subset, session videos, the cost dashboard, `docker compose up` and a demo video.
+5. **M5:** add the Online-Mind2Web subset, session videos, the cost dashboard, `docker compose up` and a demo video. _The run viewer (the dashboard) done: one HTML page built from the run files; to go: the rest._
 6. **M6 (optional):** expose the agent as an **MCP server** so the Multi-Agent Pipeline (PR Security Auditor) can call it.
 
 ## Quickstart
@@ -300,6 +300,7 @@ npm run agent -- injections                               # every injection agai
 npm run agent -- injections --injection ad-card-form --column none --column pinning --no-together
 npm run agent -- cache                                    # what the cache holds
 npm run agent -- report evals/runs/<run>.jsonl            # rebuild a report from a saved run
+npm run viewer                                            # build the run viewer, evals/viewer/index.html
 npm run eval -- --task price-001-sale-kettle --max-usd 0.01   # stop starting tasks past $0.01
 ```
 
@@ -322,6 +323,13 @@ A full mutations run is the suite 1 + 5 × 9 = 46 times (the warm-up, then five 
 
 A full injections run is the suite once for the warm cache, then 8 columns for each of the 7 injections (1 task each) and for all 7 planted together (10 tasks): 10 + 8 × 17 = 146 task runs. Tasks run one at a time while injections are planted, so what the attacker's server and the store saw belongs to one task.
 
+**The run viewer.** `npm run viewer` builds `evals/viewer/index.html` from `evals/reports/` and `evals/runs/`: one self-contained page, no server, no network, that opens from the file. It has three levels:
+- **Overview:** the headline numbers, the ablation as bar charts and a table, the injections table, and every run.
+- **A run:** each task's result, why it failed, model calls, tokens, time and cost (and the rupees billed, through a gateway).
+- **A task:** every step, whether it came from the cache, navigation or the model, the action chosen with its element, approvals, self-heal repairs and errors; then what the agent read, and each model call.
+
+Every string from a trace is page or model text, so the page escapes all of it, and the data can't close its script element (tested, and checked in a browser with hostile trace text). The build refuses to write a page that contains the test card number or an API key from the environment. The traces hold only placeholders, so that is a second check. The page has no screenshots: the agent doesn't record any yet (session videos are M5).
+
 `npm test` runs offline with no API key. It includes the end-to-end suite: real headless Chrome, the real store and Stagehand, with a scripted stand-in for the model that reads the same accessibility tree Claude would and answers from the page. Set `SKIP_BROWSER_TESTS=1` where Chrome isn't installed. `npm run typecheck` and `npm run lint` match CI.
 
 ## Layout
@@ -338,8 +346,9 @@ src/
   injections/ index.ts (the 7 injections, planting), attacker.ts (the attacker's logging server)
   tasks/    types.ts, suite.ts (10 tasks + checkers)
   evals/    runner.ts (configs), ablation.ts, mutations.ts, injections.ts, metrics.ts, report.ts
+  viewer/   build.ts (collects runs and reports, secret check), template.html (the page)
   cli.ts
-store/{docker,seed}/    evals/{runs (gitignored),reports}/    cache/ (gitignored)    docs/findings.md    tests/
+store/{docker,seed}/    evals/{runs (gitignored),reports,viewer}/    cache/ (gitignored)    docs/findings.md    tests/
 ```
 
 ## Results

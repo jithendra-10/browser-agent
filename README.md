@@ -73,7 +73,7 @@ An extract step reads the page without reviews and ads, and reuses an earlier an
 | Evals | [`evals/`](src/evals/), [`tasks/`](src/tasks/) | Runner, ablation, mutations, injections, metrics, reports; 10 tasks with checkers |
 | Viewer | [`viewer/`](src/viewer/) | Builds the run viewer page |
 
-**Stack:** TypeScript, Node 22, Stagehand 4.5, Anthropic SDK, Zod, Vitest, Biome, GitHub Actions.
+**Stack:** TypeScript, Node 22, Stagehand 4.5, Claude (Anthropic SDK), Zod, headless Chrome, Vitest, Biome, GitHub Actions.
 
 ## Quickstart
 
@@ -116,7 +116,7 @@ Details, and what the defenses don't stop: **[docs/security.md](docs/security.md
 - [ ] **M3** Mutation harness and self-heal are done and measured offline. Still to do: the run on Claude.
 - [ ] **M4** Injections, defenses and attack metrics are done; all seven planted at once are run on Claude Haiku 5.5. Still to do: the one-at-a-time rows and the other defense columns on Claude.
 - [ ] **M5** The run viewer is done. Still to do: an Online-Mind2Web subset, session videos, `docker compose up` for the whole stack, a demo video.
-- [ ] **M6** (optional) Expose the agent as an MCP server for the [PR security auditor](https://github.com/jithendra-10/multi-agent-pipeline).
+- [ ] **M6** (optional) Expose the agent as an MCP server for [Tribunal](https://github.com/jithendra-10/tribunal), the PR security auditor.
 
 ## Project layout
 
@@ -128,6 +128,16 @@ evals/viewer/   the built run viewer
 docs/           results, architecture, usage, security, findings (25 engineering notes), images
 tests/          108 tests, incl. end-to-end runs in real headless Chrome
 ```
+
+## Related projects
+
+Three projects built to work together and measured the same way:
+
+| Project | What it is | How it connects |
+|---|---|---|
+| [VersionCite](https://github.com/jithendra-10/versioncite) | Version-aware RAG over technical docs, with cited answers | **MCP server**: exposes hybrid retrieval as a read-only `search_docs` tool |
+| [Tribunal](https://github.com/jithendra-10/tribunal) | Multi-agent PR security auditor (LangGraph) | **MCP client** of VersionCite: its reviewers query OWASP Cheat Sheet guidance through `search_docs` (right sheet in the top 5 for 63% of 46 weaknesses) |
+| **Self-Healing Store Agent** (this repo) | Browser agent with action caching, self-heal and injection defenses (TypeScript) | Standalone; same approach: a benchmark first, every number from a run |
 
 ## Limitations
 
